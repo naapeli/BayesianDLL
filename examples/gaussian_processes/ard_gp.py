@@ -28,7 +28,7 @@ from BayesianDLL.GP import RBF, ExactGP
 
 torch.manual_seed(0)
 
-n, n_inputs = 60, 3
+n, n_inputs = 45, 3
 
 
 def true_function(x):
@@ -59,7 +59,7 @@ with Model() as model:
     ObservedParameter("y", f, y)
 
 start = time.perf_counter()
-trace = model.sample(300, 300, n_chains=2, max_depth=6, seed=1, progress_bar=False)
+trace = model.sample(150, 150, n_chains=2, max_depth=5, seed=1, chain_method="vectorized", progress_bar=False)
 elapsed = time.perf_counter() - start
 summary = trace.summary()
 print(summary)
@@ -75,7 +75,7 @@ print(f"sampling: {elapsed:.1f} s, divergences: {sum(trace.divergences)}, max R-
 
 lengthscales = trace["lengthscale"].reshape(-1, n_inputs)
 grid = torch.linspace(-2.0, 2.0, 60, dtype=torch.float64)
-thinned = trace.thin(10)
+thinned = trace.thin(5)
 
 fig, axes = plt.subplots(1, 4, figsize=(15, 3.8), layout="constrained", gridspec_kw={"width_ratios": [1.1, 1, 1, 1]})
 axes[0].boxplot([lengthscales[:, d].log10().numpy() for d in range(n_inputs)], showfliers=False)
@@ -88,7 +88,7 @@ for d in range(n_inputs):
     points = torch.zeros(grid.numel(), n_inputs, dtype=torch.float64)
     points[:, d] = grid
     inputs.set_value(points)
-    draws = model.posterior_predicative(thinned, samples_per_step=5, progress_bar=False)["f"].reshape(-1, grid.numel())
+    draws = model.posterior_predicative(thinned, samples_per_step=3, progress_bar=False)["f"].reshape(-1, grid.numel())
     lower, median, upper = torch.quantile(draws, torch.tensor([0.05, 0.5, 0.95], dtype=draws.dtype), dim=0)
     ax.fill_between(grid, lower, upper, color="tab:blue", alpha=0.25, label="90% band")
     ax.plot(grid, median, color="tab:blue", label="median")

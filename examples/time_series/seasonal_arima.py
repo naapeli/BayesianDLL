@@ -15,7 +15,7 @@ likelihood is the exact Gaussian likelihood from the Kalman filter. There is onl
 SARIMA models are the same :class:`~BayesianDLL.TimeSeries.SARIMAX` with the unused arguments left out.
 
 A quarterly series (:math:`s = 4`) is generated from a regression on a known
-regressor plus a seasonal AR(1) error. Four models are fitted to the first 80
+regressor plus a seasonal AR(1) error. Four models are fitted to the first 56
 quarters and compared on the next 12: an MA(2), an ARIMA(1, 1, 0), a
 SARIMA(1, 0, 0)(1, 0, 0)\ :sub:`4` and the SARIMAX with the regressor. The
 AR and MA coefficients go through partial autocorrelations
@@ -42,7 +42,7 @@ dtype = torch.float64
 # %%
 # Simulated quarterly series
 # --------------------------
-n_train, horizon, period = 80, 12, 4
+n_train, horizon, period = 56, 12, 4
 T = n_train + horizon
 truth = dict(mu=2.0, beta=1.2, phi=0.4, Phi=0.6, sigma=0.5)
 tt = torch.arange(T, dtype=dtype)
@@ -109,9 +109,9 @@ forecasts, models = {}, {}
 for name, build in builders.items():
     model, forecaster = build()
     models[name] = (model, forecaster)
-    mode = model.find_map(lr=0.1, epochs=300, verbose=False).mode()
+    mode = model.find_map(lr=0.15, epochs=120, verbose=False).mode()
     kwargs = {"future_exog": x_future} if name == "SARIMAX" else {}
-    forecasts[name] = forecaster(mode).forecast(y, horizon, n_samples=500, **kwargs).reshape(-1, horizon)  # (500, horizon)
+    forecasts[name] = forecaster(mode).forecast(y, horizon, n_samples=250, **kwargs).reshape(-1, horizon)  # (250, horizon)
     print(f"{name:<13} MAP: " + ", ".join(f"{key} = {[round(v, 2) for v in value.flatten().tolist()]}" for key, value in mode.items() if not key.endswith("pacf")))
 
 # %%
@@ -120,7 +120,7 @@ for name, build in builders.items():
 # The SARIMAX is then sampled with NUTS, and the forecast is simulated once
 # per posterior draw, so the band also carries the parameter uncertainty.
 model, forecaster = models["SARIMAX"]
-result = model.sample(100, 100, n_chains=4, seed=1, chain_method="vectorized", progress_bar=False)
+result = model.sample(60, 60, n_chains=2, init_scale=0.1, max_depth=6, seed=1, chain_method="vectorized", progress_bar=False)
 print(summary({"phi": result["phi"], "Phi": result["Phi"], "sigma": result["sigma"], "mu": result["mu"], "beta": result["beta"]}).to_string())
 print(f"true values: {truth}")
 draws = {"phi": result["phi"].reshape(-1, 1), "Phi": result["Phi"].reshape(-1, 1), "sigma": result["sigma"].reshape(-1),

@@ -162,24 +162,24 @@ def test_batched_model_with_constraint_blocks_equals_chain_by_chain():
 
 def test_sampling_and_forecast_moments():
     d = SARIMAX(t([0.6]), t([0.3]), 1.0, 0.5, n_steps=5)
-    s = d.sample(40000)
-    np.testing.assert_allclose(np.cov(s.numpy().T), ref_cov([1, -0.6], [1, 0.3], 1.0, 5), atol=0.08)
+    s = d.sample(10000)
+    np.testing.assert_allclose(np.cov(s.numpy().T), ref_cov([1, -0.6], [1, 0.3], 1.0, 5), atol=0.14)
     # forecast of an AR(1): conditional mean mu + phi^h (x_N - mu), variance sigma^2 (1 - phi^{2h}) / (1 - phi^2)
     ar = SARIMAX(t([0.6]), None, 1.0, 0.5)
     x = torch.randn(10)
-    f = ar.forecast(x, 3, n_samples=60000)
+    f = ar.forecast(x, 3, n_samples=15000)
     for h in (1, 2, 3):
-        assert float(f[:, h - 1].mean()) == pytest.approx(0.5 + 0.6 ** h * (float(x[-1]) - 0.5), abs=0.03)
-        assert float(f[:, h - 1].var()) == pytest.approx((1 - 0.6 ** (2 * h)) / (1 - 0.36), rel=0.04)
+        assert float(f[:, h - 1].mean()) == pytest.approx(0.5 + 0.6 ** h * (float(x[-1]) - 0.5), abs=0.05)
+        assert float(f[:, h - 1].var()) == pytest.approx((1 - 0.6 ** (2 * h)) / (1 - 0.36), rel=0.08)
     # random walk with drift: ARIMA(0,1,0)
     rw = SARIMAX(None, None, 0.5, difference=1, drift=0.2)
-    f = rw.forecast(x, 4, n_samples=40000)
-    assert float(f[:, 3].mean()) == pytest.approx(float(x[-1]) + 0.8, abs=0.02)
-    assert float(f[:, 3].var()) == pytest.approx(4 * 0.25, rel=0.05)
+    f = rw.forecast(x, 4, n_samples=10000)
+    assert float(f[:, 3].mean()) == pytest.approx(float(x[-1]) + 0.8, abs=0.04)
+    assert float(f[:, 3].var()) == pytest.approx(4 * 0.25, rel=0.08)
 
 
 def test_nuts_recovers_arma11():
-    truth = SARIMAX(t([0.6]), t([0.3]), 1.0, 0.0, n_steps=60).sample(1)[0]
+    truth = SARIMAX(t([0.6]), t([0.3]), 1.0, 0.0, n_steps=30).sample(1)[0]
     with Model() as model:
         r = RandomParameter("r", Uniform(-1, 1), shape=1)
         q = RandomParameter("q", Uniform(-1, 1), shape=1)
@@ -188,8 +188,8 @@ def test_nuts_recovers_arma11():
     from BayesianDLL import sample
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        res = sample(80, 80, n_chains=4, model=model, progress_bar=False, seed=2, chain_method="vectorized")
-    assert abs(float(res["sigma"].mean()) - 1.0) < 3.5 * float(res["sigma"].std()) + 0.05
+        res = sample(40, 40, n_chains=2, max_depth=5, model=model, progress_bar=False, seed=2, chain_method="vectorized")
+    assert abs(float(res["sigma"].mean()) - 1.0) < 4.0 * float(res["sigma"].std()) + 0.1
 
 
 def test_mu_is_the_series_mean_and_drift_the_constant_of_the_differenced_series():

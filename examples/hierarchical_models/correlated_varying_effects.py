@@ -78,7 +78,7 @@ with Model() as model:
         mean = Sum("mean", effects_obs * design, dim=-1)  # alpha + beta x
         ObservedParameter("y", Normal(mean, sigma_y), y)
 
-trace = model.sample(n_samples=500, warmup_length=300, n_chains=4, progress_bar=False, seed=0, delta=0.9,
+trace = model.sample(n_samples=200, warmup_length=150, n_chains=2, progress_bar=False, seed=0, delta=0.85,
                      chain_method="vectorized")
 summary = trace.summary()
 print(summary.loc[[name for name in summary.index if not name.startswith("effects")]])

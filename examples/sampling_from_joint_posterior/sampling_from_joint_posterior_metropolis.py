@@ -42,9 +42,9 @@ def normal_model(sampler):
 
 
 runs = {
-    "Metropolis": normal_model("metropolis").sample(5000, 1000, n_chains=4, seed=0, chain_method="vectorized",
+    "Metropolis": normal_model("metropolis").sample(1500, 300, n_chains=2, seed=0, chain_method="vectorized",
                                                     progress_bar=False),
-    "NUTS": normal_model("nuts").sample(1000, 500, n_chains=4, seed=0, delta=0.85, chain_method="vectorized",
+    "NUTS": normal_model("nuts").sample(300, 150, n_chains=2, seed=0, delta=0.85, chain_method="vectorized",
                                         progress_bar=False),
 }
 for label, result in runs.items():

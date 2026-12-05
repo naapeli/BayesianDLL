@@ -18,10 +18,10 @@ The model is a regression with group-level offsets,
     u_j \\sim N(0, \\tau), \\quad
     y_{ij} \\sim N(\\mu + u_j + \\beta x_{ij}, \\sigma),
 
-with 15 groups of 12 observations. Every group sees covariates around
+with 10 groups of 10 observations. Every group sees covariates around
 ``x = 8``, far from zero, so the data fix the line near ``x = 8`` much better
 than its intercept: the global intercept ``mu`` and the slope ``beta`` are
-almost perfectly negatively correlated a posteriori. The 15 offsets ``u_j``
+almost perfectly negatively correlated a posteriori. The 10 offsets ``u_j``
 are each pinned down by their own group's data and are nearly independent of
 everything else, so a mean-field family suits them.
 
@@ -29,7 +29,7 @@ Four approximations are compared:
 
 * **all mean-field**: ``Guide(model, default_family="mean_field")``;
 * **all full-rank**: ``Guide(model, default_family="full_rank")``, one
-  multivariate Normal over all 19 unconstrained coordinates;
+  multivariate Normal over all 14 unconstrained coordinates;
 * **grouped**: a full-rank ``Group`` for ``(mu, beta)``, a hand-written
   ``LogNormal`` entry for ``sigma`` and a mean-field default group for the
   rest;
@@ -48,7 +48,7 @@ from BayesianDLL.Variational import bbvi
 
 torch.manual_seed(0)
 
-n_groups, per_group = 15, 12
+n_groups, per_group = 10, 10
 true_mu, true_beta, true_tau, true_sigma = 1.0, 0.5, 0.7, 1.0
 group = torch.arange(n_groups).repeat_interleave(per_group)
 x = 8.0 + torch.randn(len(group), dtype=torch.float64)
@@ -102,12 +102,12 @@ histories, traces, seconds = {}, {}, {}
 for label, guide in guides.items():
     torch.manual_seed(1)
     start = time.perf_counter()
-    histories[label] = bbvi(model, guide, n_samples=2, epochs=4000, lr=0.03, lrd=0.999, callback_frequency=5, verbose=False)
+    histories[label] = bbvi(model, guide, n_samples=2, epochs=700, lr=0.06, lrd=0.997, callback_frequency=5, verbose=False)
     seconds[label] = time.perf_counter() - start
-    traces[label] = guide.sample(1500)
+    traces[label] = guide.sample(800)
 
 start = time.perf_counter()
-traces["NUTS"] = model.sample(n_samples=100, warmup_length=100, n_chains=4, progress_bar=False, seed=0,
+traces["NUTS"] = model.sample(n_samples=80, warmup_length=80, n_chains=2, progress_bar=False, seed=0,
                               metric="dense", chain_method="vectorized")
 seconds["NUTS"] = time.perf_counter() - start
 print(f"NUTS: {sum(traces['NUTS'].divergences)} divergences")
@@ -116,26 +116,24 @@ print(f"{'method':>15} {'time [s]':>9} {'parameters':>11} {'final ELBO':>11} {'c
 for label, trace in traces.items():
     pair = torch.stack([trace["mu"].flatten(), trace["beta"].flatten()])
     parameters = n_variational_parameters(guides[label]) if label in guides else "-"
-    final = f"{sum(histories[label][-40:]) / 40:.1f}" if label in histories else "-"
+    final = f"{sum(histories[label][-20:]) / 20:.1f}" if label in histories else "-"
     print(f"{label:>15} {seconds[label]:9.1f} {parameters:>11} {final:>11} {torch.corrcoef(pair)[0, 1].item():+15.3f}")
 
 # %%
 # Optimisation
 # ------------
-# The ELBO curves are averaged over 40 records. The mean-field and grouped
-# guides level off within a few hundred steps, the mean-field guide about
-# 1.7 nats below the grouped one (-306.5 against -304.8): that gap is mostly
-# the KL divergence it pays for ignoring the ``(mu, beta)`` correlation. The
-# all-full-rank guide has to learn a 19 x 19 Cholesky factor and is the
-# slowest, but after 4000 steps it ends highest (-303.7), as the most
-# flexible of the three families should.
+# The ELBO curves are averaged over 20 records. The mean-field and grouped
+# guides level off within a few hundred steps, with the mean-field guide
+# paying extra KL divergence for ignoring the ``(mu, beta)`` correlation. The
+# all-full-rank guide has to learn a 14 x 14 Cholesky factor and is the
+# slowest, but is the most flexible of the three families.
 
 colors = {"all mean-field": "C1", "all full-rank": "C2", "grouped": "C0", "NUTS": "black"}
 fig, ax = plt.subplots(figsize=(8, 4.5), layout="constrained")
 for label, history in histories.items():
-    smoothed = torch.tensor(history).unfold(0, 40, 1).mean(-1)
-    ax.plot(5 * torch.arange(40, len(history) + 1), smoothed, color=colors[label], label=label)
-best = max(sum(h[-40:]) / 40 for h in histories.values())
+    smoothed = torch.tensor(history).unfold(0, 20, 1).mean(-1)
+    ax.plot(5 * torch.arange(20, len(history) + 1), smoothed, color=colors[label], label=label)
+best = max(sum(h[-20:]) / 20 for h in histories.values())
 ax.set_ylim(best - 15, best + 4)
 ax.set_xlabel("epoch")
 ax.set_ylabel("ELBO (moving average)")
@@ -181,7 +179,7 @@ plt.show()
 # %%
 # Cost
 # ----
-# The full-rank guide optimises a 19 x 19 Cholesky factor, 190 numbers for
+# The full-rank guide optimises a 14 x 14 Cholesky factor, 105 numbers for
 # the covariance alone, and every step costs ``O(d^2)``. The grouped guide
 # spends a full covariance only on the two latents that need one. Here the
 # model's gradient dominates the cost of a BBVI step, so the run times are
@@ -192,7 +190,7 @@ fig, axes = plt.subplots(1, 2, figsize=(11, 3.8), layout="constrained")
 labels = list(traces)
 axes[0].bar(labels, [seconds[label] for label in labels], color=[colors[label] for label in labels])
 axes[0].set_ylabel("seconds")
-axes[0].set_title("Run time (BBVI 4000 steps; NUTS 4 x 200 iterations)")
+axes[0].set_title("Run time (BBVI 700 steps; NUTS 2 x 160 iterations)")
 axes[1].bar(list(guides), [n_variational_parameters(guide) for guide in guides.values()], color=[colors[label] for label in guides])
 axes[1].set_ylabel("count")
 axes[1].set_title("Variational parameters")

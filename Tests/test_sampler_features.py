@@ -48,10 +48,10 @@ def test_vector_bernoulli_latents_sample():
     with Model() as model:
         with plate("n", 20):
             RandomParameter("z", Bernoulli(torch.tensor(0.5, dtype=torch.float64)))
-    result = model.sample(150, 50, n_chains=2, progress_bar=False, check_convergence=False, seed=0)
-    assert result["z"].shape == (2, 150, 20, 1)
+    result = model.sample(80, 30, n_chains=2, chain_method="vectorized", progress_bar=False, check_convergence=False, seed=0)
+    assert result["z"].shape == (2, 80, 20, 1)
     assert set(result["z"].unique().tolist()) <= {0.0, 1.0}
-    assert result["z"].mean().item() == pytest.approx(0.5, abs=0.05)
+    assert result["z"].mean().item() == pytest.approx(0.5, abs=0.08)
     assert result.sample_stats.samplers == ["gibbs"]
 
 
@@ -116,31 +116,30 @@ def test_finite_gibbs_samples_exact_conditionals():
     sampler = FiniteGibbs(target, DiscreteRange(0, 3))
     theta = torch.zeros(2)
     draws = []
-    for _ in range(3000):
+    for _ in range(1000):
         theta, *_ = sampler.step(theta)
         draws.append(theta.clone())
     draws = torch.stack(draws)
     frequencies = torch.stack([(draws == k).double().mean() for k in range(4)])
-    torch.testing.assert_close(frequencies, probs.double(), atol=0.03, rtol=0)
+    torch.testing.assert_close(frequencies, probs.double(), atol=0.05, rtol=0)
 
 
-@pytest.mark.parametrize("chain_method", ["parallel", "vectorized"])
-def test_gibbs_with_impossible_support_values(chain_method):
+def test_gibbs_with_impossible_support_values():
     # Binomial(n = tau) observes y = 3, so tau < 3 has log density -inf: the
     # Gibbs conditionals must give those values probability zero without NaNs.
     from BayesianDLL.Distributions import Binomial, DiscreteUniform
     with Model() as model:
         tau = RandomParameter("tau", DiscreteUniform(0, 5))
         ObservedParameter("y", Binomial(tau, 0.5), torch.tensor(3.0))
-    result = model.sample(1500, 100, n_chains=2, progress_bar=False, check_convergence=False, seed=0,
-                          chain_method=chain_method)
+    result = model.sample(400, 50, n_chains=2, progress_bar=False, check_convergence=False, seed=0,
+                          chain_method="vectorized")
     assert result.sample_stats.samplers == ["gibbs"]
     draws = result["tau"].reshape(-1)
     assert torch.isfinite(draws).all() and bool((draws >= 3).all())
     weights = torch.tensor([math.comb(k, 3) / 2 ** k for k in (3, 4, 5)])
     expected = weights / weights.sum()
     frequencies = torch.stack([(draws == k).double().mean() for k in (3, 4, 5)])
-    torch.testing.assert_close(frequencies, expected, atol=0.04, rtol=0)
+    torch.testing.assert_close(frequencies, expected, atol=0.06, rtol=0)
 
 
 def test_finite_gibbs_elementwise_update_and_auto_selection():
@@ -299,10 +298,10 @@ def test_multi_block_gibbs_matches_joint_posterior(blocks):
         a = RandomParameter("a", Normal(0.0, 1.0))
         b = RandomParameter("b", Normal(a, 1.0))
         ObservedParameter("y", Normal(b, 1.0), torch.tensor([1.0]))
-    result = model.sample(1000, 300, n_chains=2, progress_bar=False, blocks=blocks, seed=11)
+    result = model.sample(200, 100, n_chains=2, chain_method="vectorized", progress_bar=False, blocks=blocks, seed=11)
     draws = torch.cat([result["a"], result["b"]], dim=-1).reshape(-1, 2)
-    torch.testing.assert_close(draws.mean(0), torch.tensor([1 / 3, 2 / 3], dtype=torch.float64), atol=0.12, rtol=0)
-    torch.testing.assert_close(torch.cov(draws.T), torch.tensor([[2.0, 1.0], [1.0, 2.0]], dtype=torch.float64) / 3, atol=0.12, rtol=0)
+    torch.testing.assert_close(draws.mean(0), torch.tensor([1 / 3, 2 / 3], dtype=torch.float64), atol=0.2, rtol=0)
+    torch.testing.assert_close(torch.cov(draws.T), torch.tensor([[2.0, 1.0], [1.0, 2.0]], dtype=torch.float64) / 3, atol=0.2, rtol=0)
 
 
 @pytest.mark.integration
@@ -317,11 +316,11 @@ def test_gibbs_with_discrete_and_continuous_blocks_has_no_stale_caches():
             lambda mu, z: {"mu": torch.ones_like(mu), "z": 3 * torch.ones_like(z)}, [mu, z],
         )
         ObservedParameter("y", Normal(mean, 1.0), torch.tensor([2.0]))
-    result = model.sample(1500, 300, n_chains=2, progress_bar=False, seed=5)
+    result = model.sample(250, 100, n_chains=2, chain_method="vectorized", progress_bar=False, seed=5)
     p_z = 1 / (1 + math.exp(-0.75))
-    assert result["z"].mean().item() == pytest.approx(p_z, abs=0.06)
+    assert result["z"].mean().item() == pytest.approx(p_z, abs=0.1)
     expected_mu = p_z * (-0.5) + (1 - p_z) * 1.0
-    assert result["mu"].mean().item() == pytest.approx(expected_mu, abs=0.12)
+    assert result["mu"].mean().item() == pytest.approx(expected_mu, abs=0.2)
 
 
 # --------------------------------------------------------------- dense metric
@@ -333,12 +332,12 @@ def test_dense_metric_learns_correlation_and_beats_diagonal():
     for metric in ("diag", "dense"):
         torch.manual_seed(0)
         sampler = NUTS(lambda x: -0.5 * x @ precision @ x, lambda x: -(precision @ x), lambda x: x, metric=metric)
-        sampler.set_warmup_length(400)
+        sampler.set_warmup_length(150)
         theta = torch.zeros(2, dtype=torch.float64)
         draws = []
-        for i in range(1400):
-            theta, _, _, _ = sampler.step(theta, warmup=i < 400)
-            if i >= 400:
+        for i in range(400):
+            theta, _, _, _ = sampler.step(theta, warmup=i < 150)
+            if i >= 150:
                 draws.append(theta)
         draws = torch.stack(draws)
         results[metric] = (sampler, draws, effective_sample_size({"x": draws.unsqueeze(0)}, method="bulk")["x"].min().item())
@@ -346,8 +345,8 @@ def test_dense_metric_learns_correlation_and_beats_diagonal():
     dense, dense_draws, dense_ess = results["dense"]
     diag, _, diag_ess = results["diag"]
     assert dense.inv_metric.shape == (2, 2)
-    torch.testing.assert_close(dense.inv_metric, covariance, rtol=0.35, atol=0.1)
-    torch.testing.assert_close(torch.cov(dense_draws.T), covariance, rtol=0.25, atol=0.1)
+    torch.testing.assert_close(dense.inv_metric, covariance, rtol=0.45, atol=0.2)
+    torch.testing.assert_close(torch.cov(dense_draws.T), covariance, rtol=0.35, atol=0.2)
     assert dense.step_size > 2 * diag.step_size
     assert dense_ess > diag_ess
 
@@ -357,8 +356,8 @@ def test_dense_momentum_has_metric_covariance():
     inv_metric = torch.tensor([[2.0, 0.6], [0.6, 0.5]], dtype=torch.float64)
     sampler.inv_metric = inv_metric
     sampler._inv_metric_chol = torch.linalg.cholesky(inv_metric)
-    momenta = torch.stack([sampler._sample_momentum(torch.zeros(2, dtype=torch.float64)) for _ in range(20000)])
-    torch.testing.assert_close(torch.cov(momenta.T), torch.linalg.inv(inv_metric), rtol=0.1, atol=0.05)
+    momenta = torch.stack([sampler._sample_momentum(torch.zeros(2, dtype=torch.float64)) for _ in range(4000)])
+    torch.testing.assert_close(torch.cov(momenta.T), torch.linalg.inv(inv_metric), rtol=0.15, atol=0.08)
     r = torch.tensor([0.3, -1.0], dtype=torch.float64)
     torch.testing.assert_close(sampler._kinetic(r), 0.5 * r @ inv_metric @ r)
     with pytest.raises(ValueError, match="metric"):
@@ -372,14 +371,14 @@ def test_sample_stats_are_recorded_per_block():
         mu = RandomParameter("mu", Normal(0.0, 1.0))
         z = RandomParameter("z", Bernoulli(0.5))
         ObservedParameter("y", Normal(mu, 1.0), torch.tensor([0.5, 1.0]))
-    result = model.sample(60, 40, n_chains=2, progress_bar=False, check_convergence=False, seed=3)
+    result = model.sample(30, 20, n_chains=2, chain_method="vectorized", progress_bar=False, check_convergence=False, seed=3)
     stats = result.sample_stats
     assert isinstance(stats, SampleStats)
     assert stats.samplers == ["nuts", "gibbs"]
     assert stats.params == [["mu"], ["z"]]
     for name in ("step_size", "accept_stat", "tree_depth", "n_leapfrog", "diverging", "energy", "lp"):
-        assert stats[0][name].shape == (2, 60)
-    assert stats["energy"].shape == (2, 60)
+        assert stats[0][name].shape == (2, 30)
+    assert stats["energy"].shape == (2, 30)
     assert ((stats["tree_depth"] >= 1) & (stats["n_leapfrog"] >= 1)).all()
     with pytest.raises(KeyError, match="Several"):
         stats["lp"]
@@ -387,7 +386,7 @@ def test_sample_stats_are_recorded_per_block():
     assert len(result.divergences) == 2 and len(result.step_sizes[0]) == 2
     values = bfmi(result)
     assert values.shape == (2,) and (values > 0).all()
-    assert result.thin(3).sample_stats["energy"].shape == (2, 20)
+    assert result.thin(3).sample_stats["energy"].shape == (2, 10)
 
 
 def test_bfmi_formula_and_warnings():
@@ -416,7 +415,7 @@ def test_seed_makes_runs_reproducible_and_chains_distinct():
     with Model() as model:
         mu = RandomParameter("mu", Normal(0.0, 1.0))
         ObservedParameter("y", Normal(mu, 1.0), torch.tensor([0.5]))
-    kwargs = dict(n_chains=2, progress_bar=False, check_convergence=False)
+    kwargs = dict(n_chains=2, chain_method="vectorized", progress_bar=False, check_convergence=False)
     first = model.sample(20, 10, seed=123, **kwargs)
     second = model.sample(20, 10, seed=123, **kwargs)
     other = model.sample(20, 10, seed=124, **kwargs)

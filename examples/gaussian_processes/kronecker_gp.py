@@ -3,13 +3,13 @@ Exact GP on a Grid with Kronecker Algebra
 =========================================
 
 Images, spatial rasters and sensor arrays put their observations on a
-regular grid. Here a smooth surface is measured with noise on a 60 x 60
-grid, i.e. 3600 observations. A dense exact GP would factorise a
-3600 x 3600 covariance matrix at every NUTS step.
+regular grid. Here a smooth surface is measured with noise on a 40 x 40
+grid, i.e. 1600 observations. A dense exact GP would factorise a
+1600 x 1600 covariance matrix at every NUTS step.
 
 If the kernel is a product of one kernel per axis,
 ``k((a, b), (a', b')) = k_1(a, a') k_2(b, b')``, the covariance of the grid
-is a Kronecker product ``K = K_1 ⊗ K_2`` of two 60 x 60 matrices.
+is a Kronecker product ``K = K_1 ⊗ K_2`` of two 40 x 40 matrices.
 ``KroneckerGP`` eigendecomposes the two small factors and evaluates the
 *exact* marginal likelihood ``log N(y | 0, K + σ² I)`` and its hand-derived
 gradients through mode products with the factors, at a cost of
@@ -38,16 +38,16 @@ def true_surface(a, b):
     return torch.sin(6.0 * a) * torch.cos(3.0 * b) + 0.5 * a
 
 
-size = 60
+size = 40
 axis_a = torch.linspace(0.0, 1.0, size, dtype=torch.float64)
 axis_b = torch.linspace(0.0, 1.0, size, dtype=torch.float64)
-truth = true_surface(axis_a[:, None], axis_b[None, :])  # (60, 60), rows = a, columns = b
+truth = true_surface(axis_a[:, None], axis_b[None, :])  # (40, 40), rows = a, columns = b
 y = truth + 0.2 * torch.randn_like(truth)
 
 # %%
 # The model
 # ---------
-# ``y`` keeps its grid shape ``(60, 60)``: entry ``[i, j]`` is the
+# ``y`` keeps its grid shape ``(40, 40)``: entry ``[i, j]`` is the
 # observation at ``(axis_a[i], axis_b[j])``.
 
 with Model() as model:
@@ -67,7 +67,8 @@ with Model() as model:
     ObservedParameter("y", f, y)
 
 start = time.perf_counter()
-trace = model.sample(400, 300, n_chains=2, max_depth=5, delta=0.9, seed=4, progress_bar=False)
+trace = model.sample(150, 150, n_chains=2, max_depth=5, delta=0.85, seed=4,
+                     chain_method="vectorized", progress_bar=False)
 elapsed = time.perf_counter() - start
 summary = trace.summary(include_deterministic=True)
 print(summary)
@@ -81,14 +82,14 @@ print(f"sampling: {elapsed:.1f} s, divergences: {sum(trace.divergences)}, max R-
 # grid works the same way) and call ``model.posterior_predicative``. The draws
 # are *joint* posterior samples from Matheron's rule on the union of the
 # training and new grids: Kronecker prior draws plus a Kronecker solve, so no
-# 3600 x 3600 covariance is formed. Joint draws are needed for any quantity
+# 1600 x 1600 covariance is formed. Joint draws are needed for any quantity
 # that mixes grid points, such as the average of the surface.
 
-thinned = trace.thin(15)
+thinned = trace.thin(5)
 start = time.perf_counter()
-prediction = model.posterior_predicative(thinned, samples_per_step=5, progress_bar=False)
+prediction = model.posterior_predicative(thinned, samples_per_step=3, progress_bar=False)
 joint = prediction["f"].reshape(-1, size, size)
-print(f"{joint.shape[0]} joint draws of the 60 x 60 surface in {time.perf_counter() - start:.2f} s")
+print(f"{joint.shape[0]} joint draws of the {size} x {size} surface in {time.perf_counter() - start:.2f} s")
 posterior_mean, posterior_sd = joint.mean(0), joint.std(0)
 # Shuffling the draws independently at every grid point keeps each point's
 # marginal posterior but destroys the correlation between points.
@@ -128,7 +129,7 @@ def time_once(build):
     model = build()
     model.joint_grad_log_prob()  # warm-up
     best = float("inf")
-    for _ in range(3):
+    for _ in range(2):
         start = time.perf_counter()
         model.model_log_prob()
         model.joint_grad_log_prob()
@@ -157,8 +158,8 @@ def exact_model(s):
     return timing_model
 
 
-exact_sizes = [10, 15, 20, 25, 30]
-kronecker_sizes = [10, 15, 20, 25, 30, 45, 60, 80, 100]
+exact_sizes = [10, 15, 20, 25]
+kronecker_sizes = [10, 15, 20, 25, 40, 60, 80]
 exact_times = [time_once(lambda: exact_model(s)) for s in exact_sizes]
 kronecker_times = [time_once(lambda: kronecker_model(s)) for s in kronecker_sizes]
 for s, t in zip(exact_sizes, exact_times):
@@ -200,7 +201,7 @@ plt.show()
 # truth after rescaling both to ``[0, 1]``.
 
 torch.manual_seed(1)
-n_grid = 25
+n_grid = 20
 uniform = torch.linspace(0.0, 1.0, n_grid, dtype=torch.float64)
 warped = uniform ** 2.5
 
@@ -233,10 +234,10 @@ def grid_model(learn_axis, start=None):
 
 
 fixed_fit, fixed_gp = grid_model(learn_axis=False)
-find_map(fixed_fit, lr=0.03, epochs=400, verbose=False)
+find_map(fixed_fit, lr=0.05, epochs=200, verbose=False)
 start_values = {name: fixed_fit.params[name].constrained_value.clone() for name, _ in hyperparameters}
 learned_fit, learned_gp = grid_model(learn_axis=True, start=start_values)
-find_map(learned_fit, lr=0.01, epochs=600, verbose=False)
+find_map(learned_fit, lr=0.02, epochs=250, verbose=False)
 
 for label, grid_fit, gp in (("fixed axis", fixed_fit, fixed_gp), ("learned axis", learned_fit, learned_gp)):
     noise_sd = grid_fit.deterministic_params["noise"].constrained_value.sqrt().item()

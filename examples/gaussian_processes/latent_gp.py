@@ -45,7 +45,7 @@ def true_log_odds(x):
 x = torch.linspace(-3.0, 3.0, 40, dtype=torch.float64) + 0.05 * torch.randn(40, dtype=torch.float64)
 y = torch.bernoulli(torch.sigmoid(true_log_odds(x)))
 # Held-out points for comparing the two fits.
-x_test = torch.rand(300, dtype=torch.float64) * 6.0 - 3.0
+x_test = torch.rand(150, dtype=torch.float64) * 6.0 - 3.0
 y_test = torch.bernoulli(torch.sigmoid(true_log_odds(x_test)))
 
 # %%
@@ -84,7 +84,8 @@ hilbert_model, hilbert_inputs = build(n_basis=20, boundary_factor=1.5)
 traces, summaries = {}, {}
 for label, current in (("dense", dense_model), ("Hilbert space", hilbert_model)):
     start = time.perf_counter()
-    traces[label] = current.sample(250, 250, n_chains=2, max_depth=5, delta=0.85, seed=0, progress_bar=False)
+    traces[label] = current.sample(120, 120, n_chains=2, max_depth=5, delta=0.85, seed=0,
+                                   chain_method="vectorized", progress_bar=False)
     elapsed = time.perf_counter() - start
     summaries[label] = traces[label].summary()
     print(f"--- {label}")
@@ -114,12 +115,12 @@ grid = torch.linspace(-3.5, 3.5, 150, dtype=torch.float64)
 levels = torch.tensor([0.05, 0.5, 0.95], dtype=torch.float64)
 bands = {}
 for label, current, inputs in (("dense", dense_model, dense_inputs), ("Hilbert space", hilbert_model, hilbert_inputs)):
-    thinned = traces[label].thin(4)
+    thinned = traces[label].thin(2)
     inputs.set_value(grid)
-    latent = current.posterior_predicative(thinned, samples_per_step=4, progress_bar=False)["f"].reshape(-1, grid.numel())
+    latent = current.posterior_predicative(thinned, samples_per_step=2, progress_bar=False)["f"].reshape(-1, grid.numel())
     bands[label] = (torch.quantile(latent, levels, dim=0), torch.quantile(torch.sigmoid(latent), levels, dim=0))
     inputs.set_value(x_test)
-    latent_test = current.posterior_predicative(thinned, samples_per_step=4, progress_bar=False)["f"].reshape(-1, x_test.numel())
+    latent_test = current.posterior_predicative(thinned, samples_per_step=2, progress_bar=False)["f"].reshape(-1, x_test.numel())
     probability = torch.sigmoid(latent_test).mean(0)
     rmse = (probability - torch.sigmoid(true_log_odds(x_test))).square().mean().sqrt()
     log_loss = -(y_test * probability.log() + (1 - y_test) * (1 - probability).log()).mean()

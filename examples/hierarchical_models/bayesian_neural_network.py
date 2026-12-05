@@ -93,16 +93,16 @@ def build_model():
 torch.manual_seed(0)
 model = build_model()
 mean_field = Guide(model, default_family="mean_field", init_scale=0.05)
-history_mean_field = bbvi(model, mean_field, n_samples=4, epochs=3000, lr=0.02, lrd=0.999, callback_frequency=10, verbose=False)
+history_mean_field = bbvi(model, mean_field, n_samples=2, epochs=700, lr=0.04, lrd=0.997, callback_frequency=10, verbose=False)
 
 full_rank = Guide(model, default_family="full_rank")
 full_rank.groups[0].loc_parameter.set_new_value(mean_field.groups[0].loc)
 full_rank.groups[0].scale_tril_parameter.set_new_value(torch.diag(mean_field.groups[0].scale))
-history_full_rank = bbvi(model, full_rank, n_samples=4, epochs=1500, lr=0.005, lrd=0.999, callback_frequency=10, verbose=False)
+history_full_rank = bbvi(model, full_rank, n_samples=2, epochs=350, lr=0.015, lrd=0.997, callback_frequency=10, verbose=False)
 
 fits = {
-    "mean-field": (mean_field.sample(2000), history_mean_field),
-    "full-rank": (full_rank.sample(2000), history_mean_field + history_full_rank),
+    "mean-field": (mean_field.sample(800), history_mean_field),
+    "full-rank": (full_rank.sample(800), history_mean_field + history_full_rank),
 }
 for label, (trace, history) in fits.items():
     print(f"{label:>22}: final ELBO estimate {sum(history[-20:]) / 20:.2f}, "
@@ -161,12 +161,12 @@ plt.show()
 # Neural network architectures can be constructed using operator expressions
 # ``@``, ``+`` and :class:`~BayesianDLL.Deterministic.Tanh` blocks.
 #
-# Here a four-hidden-layer MLP (1 -> 8 -> 8 -> 8 -> 8 -> 1) is fitted to a composite
+# Here a four-hidden-layer MLP (1 -> 6 -> 6 -> 6 -> 6 -> 1) is fitted to a composite
 # signal :math:`\sin(1.5 x) + 0.5 \sin(3.5 x)`. The weights use fan-in priors with scale
 # :math:`2 / \sqrt{H}` so the network has sufficient expressive range to capture
 # the higher-frequency harmonic. Both methods start from a MAP estimate:
 #
-# * **Mean-field VI**, run until the ELBO levels off. With 241 weights the
+# * **Mean-field VI**, run until the ELBO levels off. With 145 weights the
 #   ELBO-optimal factorised guide prunes hidden units (their weights revert
 #   to the prior) and smooths the harmonic away, so its band is wide but
 #   misses the signal. Stopping it early with a tiny initial scale instead
@@ -178,7 +178,7 @@ plt.show()
 # * **Gauss-Newton Laplace.** The exact Hessian of the log joint is indefinite
 #   at the Adam result, but the generalised Gauss-Newton matrix is positive
 #   semi-definite, so ``laplace(..., hessian="ggn")`` refines the
-#   mode with Levenberg-Marquardt steps and gives a Gaussian over all 242
+#   mode with Levenberg-Marquardt steps and gives a Gaussian over all 146
 #   unconstrained values. Pushing that Gaussian through the network at sampled
 #   weights fails (the weights are widely spread and the network is highly
 #   nonlinear there), so ``predictive`` linearises the network around the mode
@@ -186,13 +186,13 @@ plt.show()
 #   (*last-layer Laplace*): it is cheap but, with the other weights fixed,
 #   it stays overconfident away from the data.
 
-h1_dim, h2_dim, h3_dim, h4_dim = 8, 8, 8, 8
+h1_dim, h2_dim, h3_dim, h4_dim = 6, 6, 6, 6
 
 def complex_signal(t):
     return torch.sin(1.5 * t) + 0.5 * torch.sin(3.5 * t)
 
 torch.manual_seed(42)
-n_deep = 100
+n_deep = 60
 x_deep_raw = torch.linspace(-3.0, 3.0, n_deep, dtype=torch.float64)
 y_deep_raw = complex_signal(x_deep_raw) + 0.15 * torch.randn(n_deep, dtype=torch.float64)
 
@@ -234,17 +234,17 @@ with Model() as deep_bnn:
         ObservedParameter("y_deep", Normal(f_mlp, sigma_deep), y_deep)
 
 # Start at the MAP mode: random initial weights are far from the posterior mass.
-deep_bnn.find_map(lr=0.03, epochs=1500, verbose=False)
+deep_bnn.find_map(lr=0.05, epochs=400, verbose=False)
 map_values = {name: parameter.constrained_value.clone() for name, parameter in deep_bnn.params.items()}
 
 deep_guide = Guide(deep_bnn, default_family="mean_field", init_scale=0.05)
-deep_history = bbvi(deep_bnn, deep_guide, n_samples=4, epochs=800, lr=0.01, lrd=0.999, verbose=False)
-deep_draws = {"mean-field VI": {k: v.squeeze(0) for k, v in deep_guide.sample(200).items()}}
+deep_history = bbvi(deep_bnn, deep_guide, n_samples=2, epochs=250, lr=0.03, lrd=0.997, verbose=False)
+deep_draws = {"mean-field VI": {k: v.squeeze(0) for k, v in deep_guide.sample(150).items()}}
 print(f"Deep BNN mean-field VI: final ELBO {sum(deep_history[-20:]) / 20:.1f}")
 
 deep_bnn.set_params(map_values)
 start = time.perf_counter()
-deep_nuts = deep_bnn.sample(100, 100, n_chains=2, init_scale=0.0, max_depth=6, seed=0, progress_bar=False,
+deep_nuts = deep_bnn.sample(60, 60, n_chains=2, init_scale=0.0, max_depth=5, seed=0, progress_bar=False,
                             chain_method="vectorized", check_convergence=False)
 deep_draws["NUTS from the MAP"] = {k: v.flatten(0, 1) for k, v in deep_nuts.trace.items()}
 print(f"Deep BNN NUTS: {time.perf_counter() - start:.1f} s, divergences: {sum(deep_nuts.divergences)}")
@@ -272,7 +272,7 @@ deep_functions = {label: network_outputs(draws) for label, draws in deep_draws.i
 # value below is the default.
 deep_bnn.set_params(map_values)
 start = time.perf_counter()
-laplace_full = laplace(deep_bnn, epochs=0, hessian="ggn", newton_steps=100, damping=1e-3)
+laplace_full = laplace(deep_bnn, epochs=0, hessian="ggn", newton_steps=15, damping=1e-3)
 print(f"Deep BNN Gauss-Newton Laplace: {time.perf_counter() - start:.1f} s, "
       f"gradient norm {max(float(g.abs().max()) for g in deep_bnn.joint_grad_log_prob().values()):.2f}")
 laplace_last = laplace(deep_bnn, epochs=0, hessian="ggn", newton_steps=0, params=["w5", "b5"])

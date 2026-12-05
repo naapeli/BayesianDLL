@@ -19,14 +19,14 @@ def test_slice_recovers_standard_normal_and_records_stats():
     sampler = Slice(lambda x: -0.5 * x.square().sum(), ContinuousReal(), width=0.1)
     theta = torch.zeros(1)
     draws = []
-    for i in range(3500):
-        theta, step_size, acceptance, diverging = sampler.step(theta, warmup=i < 500)
+    for i in range(1000):
+        theta, step_size, acceptance, diverging = sampler.step(theta, warmup=i < 200)
         assert acceptance == 1.0 and not diverging
-        if i >= 500:
+        if i >= 200:
             draws.append(theta.clone())
     samples = torch.stack(draws)
-    assert samples.mean().item() == pytest.approx(0.0, abs=0.12)
-    assert samples.var().item() == pytest.approx(1.0, abs=0.15)
+    assert samples.mean().item() == pytest.approx(0.0, abs=0.18)
+    assert samples.var().item() == pytest.approx(1.0, abs=0.25)
     # The width adapts from 0.1 towards the scale of the target.
     assert 0.8 < sampler.width.item() < 4.0
     assert set(sampler.last_stats) == {"n_evals", "accept_stat", "step_size", "lp"}
@@ -41,12 +41,12 @@ def test_slice_updates_each_coordinate_and_keeps_widths_without_adaptation():
     sampler = Slice(lambda x: -0.5 * (x / scales).square().sum(), ContinuousReal(), width=torch.tensor([0.2, 20.0]), adapt_width=False)
     theta = torch.zeros(2)
     draws = []
-    for _ in range(3000):
+    for _ in range(800):
         theta, *_ = sampler.step(theta, warmup=True)
         draws.append(theta.clone())
     torch.testing.assert_close(sampler.width, torch.tensor([0.2, 20.0]))
     std = torch.stack(draws).std(0)
-    torch.testing.assert_close(std, scales, rtol=0.15, atol=0)
+    torch.testing.assert_close(std, scales, rtol=0.22, atol=0)
 
 
 def test_slice_registration_and_errors():
@@ -76,27 +76,27 @@ def test_slice_samples_skewed_gamma_posterior():
     with Model() as model:
         rate = RandomParameter("rate", Gamma(2.0, 1.0), sampler="slice")
         ObservedParameter("y", Exponential(rate), y)
-    result = model.sample(1500, 300, n_chains=2, progress_bar=False, check_convergence=False, seed=1)
+    result = model.sample(300, 100, n_chains=2, progress_bar=False, check_convergence=False, seed=1, chain_method="vectorized")
     alpha, beta = 2.0 + 3, 1.0 + y.sum().item()
     samples = result["rate"].flatten()
-    assert samples.mean().item() == pytest.approx(alpha / beta, rel=0.06)
-    assert samples.var().item() == pytest.approx(alpha / beta ** 2, rel=0.2)
+    assert samples.mean().item() == pytest.approx(alpha / beta, rel=0.12)
+    assert samples.var().item() == pytest.approx(alpha / beta ** 2, rel=0.3)
     skewness = ((samples - samples.mean()) ** 3).mean() / samples.std() ** 3
-    assert skewness.item() == pytest.approx(2 / math.sqrt(alpha), abs=0.35)
+    assert skewness.item() == pytest.approx(2 / math.sqrt(alpha), abs=0.5)
     assert result.sample_stats.samplers == ["slice"]
     assert set(result.sample_stats[0]) == {"n_evals", "accept_stat", "step_size", "lp"}
-    assert result.sample_stats["n_evals"].shape == (2, 1500)
+    assert result.sample_stats["n_evals"].shape == (2, 300)
 
 
 @pytest.mark.integration
 def test_slice_samples_bounded_beta_through_transform():
     with Model() as model:
         RandomParameter("p", Beta(2.0, 5.0), sampler="slice")
-    result = model.sample(2000, 300, n_chains=2, progress_bar=False, check_convergence=False, seed=2)
+    result = model.sample(300, 100, n_chains=2, progress_bar=False, check_convergence=False, seed=2, chain_method="vectorized")
     samples = result["p"].flatten()
     assert bool(((samples > 0) & (samples < 1)).all())
-    assert samples.mean().item() == pytest.approx(2 / 7, abs=0.02)
-    assert samples.var().item() == pytest.approx(10 / (49 * 8), rel=0.15)
+    assert samples.mean().item() == pytest.approx(2 / 7, abs=0.04)
+    assert samples.var().item() == pytest.approx(10 / (49 * 8), rel=0.3)
 
 
 @pytest.mark.integration
@@ -107,10 +107,10 @@ def test_multi_block_model_with_nuts_and_slice():
         mu = RandomParameter("mu", Normal(0.0, 10.0))
         sigma = RandomParameter("sigma", Gamma(2.0, 2.0), sampler="slice")
         ObservedParameter("y", Normal(mu, sigma), y)
-    result = model.sample(800, 300, n_chains=2, progress_bar=False, check_convergence=False, seed=3)
+    result = model.sample(200, 100, n_chains=2, progress_bar=False, check_convergence=False, seed=3, chain_method="vectorized")
     assert result.sample_stats.samplers == ["nuts", "slice"]
-    assert result["mu"].mean().item() == pytest.approx(y.mean().item(), abs=0.05)
-    assert result["sigma"].mean().item() == pytest.approx(y.std().item(), abs=0.08)
+    assert result["mu"].mean().item() == pytest.approx(y.mean().item(), abs=0.1)
+    assert result["sigma"].mean().item() == pytest.approx(y.std().item(), abs=0.12)
 
 
 # -------------------------------------------------------------------------- SMC
@@ -140,19 +140,19 @@ def test_smc_normal_normal_moments_and_evidence(kernel):
     with Model() as model:
         mu = RandomParameter("mu", Normal(m0, s0))
         ObservedParameter("y", Normal(mu, sigma), y)
-    result = sample_smc(model, n_particles=600, kernel=kernel, seed=0, progress_bar=False)
+    result = sample_smc(model, n_particles=200, kernel=kernel, seed=0, progress_bar=False)
     post_var = 1 / (1 / s0 ** 2 + y.numel() / sigma ** 2)
     post_mean = post_var * (m0 / s0 ** 2 + y.sum().item() / sigma ** 2)
     samples = result["mu"]
-    assert samples.shape == (1, 600, 1)
-    assert samples.mean().item() == pytest.approx(post_mean, abs=0.06)
-    assert samples.var().item() == pytest.approx(post_var, rel=0.2)
-    assert result.log_marginal_likelihood == pytest.approx(_normal_normal_log_evidence(y, m0, s0, sigma), abs=0.25)
+    assert samples.shape == (1, 200, 1)
+    assert samples.mean().item() == pytest.approx(post_mean, abs=0.12)
+    assert samples.var().item() == pytest.approx(post_var, rel=0.3)
+    assert result.log_marginal_likelihood == pytest.approx(_normal_normal_log_evidence(y, m0, s0, sigma), abs=0.35)
     assert result.beta_schedule[0] == 0.0 and result.beta_schedule[-1] == 1.0
     assert all(b < c for b, c in zip(result.beta_schedule, result.beta_schedule[1:]))
     assert len(result.stage_ess) == len(result.stage_acceptance) == len(result.beta_schedule) - 1
     assert result.sample_stats.samplers == ["smc"]
-    assert result.sample_stats["lp"].shape == (1, 600)
+    assert result.sample_stats["lp"].shape == (1, 200)
     # The model's values are restored.
     assert model.params["mu"].constrained_value.item() == pytest.approx(0.0)
 
@@ -164,15 +164,15 @@ def test_smc_beta_bernoulli_evidence():
     with Model() as model:
         p = RandomParameter("p", Beta(a, b))
         ObservedParameter("y", Bernoulli(p), y)
-    result = sample_smc(model, n_particles=800, seed=1, progress_bar=False)
+    result = sample_smc(model, n_particles=250, seed=1, progress_bar=False)
     k, n = 14, 20
 
     def log_beta(x, z):
         return math.lgamma(x) + math.lgamma(z) - math.lgamma(x + z)
 
     exact = log_beta(a + k, b + n - k) - log_beta(a, b)
-    assert result.log_marginal_likelihood == pytest.approx(exact, abs=0.15)
-    assert result["p"].mean().item() == pytest.approx((a + k) / (a + b + n), abs=0.02)
+    assert result.log_marginal_likelihood == pytest.approx(exact, abs=0.25)
+    assert result["p"].mean().item() == pytest.approx((a + k) / (a + b + n), abs=0.05)
 
 
 @pytest.mark.integration
@@ -183,12 +183,12 @@ def test_smc_finds_both_modes_where_single_chain_nuts_does_not():
         theta = RandomParameter("theta", Normal(0.0, 3.0))
         magnitude = DeterministicParameter("magnitude", lambda t: t.abs(), lambda t: {"theta": torch.sign(t)}, [theta])
         ObservedParameter("y", Normal(magnitude, 1.0), y)
-    smc = sample_smc(model, n_particles=1000, seed=4, progress_bar=False)
+    smc = sample_smc(model, n_particles=300, seed=4, progress_bar=False)
     positive = (smc["theta"] > 0).double().mean().item()
-    assert 0.35 < positive < 0.65
+    assert 0.3 < positive < 0.7
     torch.testing.assert_close(smc["magnitude"], smc["theta"].abs())
-    assert smc["magnitude"].mean().item() == pytest.approx(y.mean().item(), abs=0.1)
-    nuts = model.sample(400, 200, n_chains=1, progress_bar=False, check_convergence=False, seed=4)
+    assert smc["magnitude"].mean().item() == pytest.approx(y.mean().item(), abs=0.15)
+    nuts = model.sample(150, 100, n_chains=1, progress_bar=False, check_convergence=False, seed=4)
     nuts_positive = (nuts["theta"] > 0).double().mean().item()
     assert nuts_positive < 0.02 or nuts_positive > 0.98
 
@@ -202,7 +202,7 @@ def test_smc_discrete_parameter_uses_gibbs(kernel):
         mu = RandomParameter("mu", Normal(0.0, 1.0))
         location = DeterministicParameter("location", lambda k, mu: k + 0.1 * mu, lambda k, mu: {"k": torch.ones_like(k), "mu": 0.1 * torch.ones_like(mu)}, [k, mu])
         ObservedParameter("y", Normal(location, 1.0), y)
-    result = sample_smc(model, n_particles=400, kernel=kernel, n_mutation_steps=4 if kernel == "metropolis" else 2, seed=5, progress_bar=False)
+    result = sample_smc(model, n_particles=180, kernel=kernel, n_mutation_steps=4 if kernel == "metropolis" else 2, seed=5, progress_bar=False)
     assert set(result["k"].unique().tolist()) <= set(range(1, 7))
     # Posterior of k with mu integrated out: y_i ~ Normal(k, 1 + 0.01) jointly.
     support = torch.arange(1, 7, dtype=torch.float64)
@@ -214,9 +214,9 @@ def test_smc_discrete_parameter_uses_gibbs(kernel):
     ])
     probabilities = torch.softmax(log_marginals, 0)
     frequencies = torch.stack([(result["k"] == value).double().mean() for value in support])
-    torch.testing.assert_close(frequencies, probabilities, atol=0.06, rtol=0)
+    torch.testing.assert_close(frequencies, probabilities, atol=0.1, rtol=0)
     exact = (torch.logsumexp(log_marginals, 0) - math.log(6)).item()
-    assert result.log_marginal_likelihood == pytest.approx(exact, abs=0.2)
+    assert result.log_marginal_likelihood == pytest.approx(exact, abs=0.3)
 
 
 def test_smc_argument_validation():

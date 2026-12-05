@@ -8,7 +8,7 @@ weakly informative priors ``mean ~ Normal(0, 10)`` and
 is sampled as ``log(sigma)``, on which the posterior is nearly Gaussian and
 unbounded.
 
-Four chains are run, and R-hat and the effective sample size check that they
+Two chains are run, and R-hat and the effective sample size check that they
 agree and how many independent draws they are worth. The exact joint
 posterior is computed on a grid for reference. The figures show the model
 graph, the joint draws over the exact posterior contours with the true
@@ -36,7 +36,7 @@ with Model() as model:
         ObservedParameter("y", Normal(mean, sigma), y)
 
 Graphics.plot_model(model)
-result = model.sample(1000, 500, n_chains=4, seed=0, delta=0.85, progress_bar=False)
+result = model.sample(300, 200, n_chains=2, seed=0, delta=0.85, chain_method="vectorized", progress_bar=False)
 
 for name in ("mean", "sigma"):
     draws = {name: result[name]}
@@ -59,7 +59,7 @@ post_sigma_marginal = post.sum(0) / (post.sum() * (sigma_grid[1] - sigma_grid[0]
 fig, axes = plt.subplots(2, 2, figsize=(11, 8.5), layout="constrained")
 
 ax = axes[0, 0]
-ax.scatter(result["mean"].reshape(-1)[::4], result["sigma"].reshape(-1)[::4], s=4, alpha=0.4, label="NUTS draws")
+ax.scatter(result["mean"].reshape(-1)[::2], result["sigma"].reshape(-1)[::2], s=4, alpha=0.4, label="NUTS draws")
 ax.contour(M, S, post, levels=[0.011, 0.135, 0.607], colors="black", linewidths=1, zorder=3)
 ax.plot(mean_true, sigma_true, "r*", markersize=12, label="true values")
 ax.set_xlabel("mean")

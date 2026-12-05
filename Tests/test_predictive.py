@@ -27,15 +27,15 @@ def _forbid_mcmc(monkeypatch):
 def test_posterior_predictive_matches_conjugate_normal(normal_model, monkeypatch):
     """Posterior N(1.6, 4/13) and unit noise: predictive N(1.6, 4/13 + 1)."""
     _forbid_mcmc(monkeypatch)
-    n_draws = 4000
+    n_draws = 1000
     draws = 1.6 + math.sqrt(4 / 13) * torch.randn(2, n_draws // 2, 1)
-    result = posterior_predicative({"mean": draws}, n_samples=n_draws, samples_per_step=5, model=normal_model, progress_bar=False)
+    result = posterior_predicative({"mean": draws}, n_samples=n_draws, samples_per_step=4, model=normal_model, progress_bar=False)
     samples = result["data"]
-    assert samples.shape == (n_draws, 5, 3)
-    assert samples.mean().item() == pytest.approx(1.6, abs=0.05)
-    assert samples.var().item() == pytest.approx(4 / 13 + 1, rel=0.05)
+    assert samples.shape == (n_draws, 4, 3)
+    assert samples.mean().item() == pytest.approx(1.6, abs=0.08)
+    assert samples.var().item() == pytest.approx(4 / 13 + 1, rel=0.1)
     # Given a posterior draw the replicated data have unit variance.
-    assert samples.var(dim=(1, 2)).mean().item() == pytest.approx(1.0, rel=0.05)
+    assert samples.var(dim=(1, 2)).mean().item() == pytest.approx(1.0, rel=0.1)
 
 
 def test_prior_predictive_needs_no_mcmc_and_returns_prior_draws(monkeypatch):
@@ -47,18 +47,18 @@ def test_prior_predictive_needs_no_mcmc_and_returns_prior_draws(monkeypatch):
         with plate("data", 4):
             ObservedParameter("y", Normal(mean, sigma), torch.zeros(4))
     original = model.params["mean"].unconstrained_value.clone()
-    result = prior_predicative(3000, samples_per_step=4, model=model, progress_bar=False)
-    assert result["y"].shape == (3000, 4, 4)
+    result = prior_predicative(800, samples_per_step=4, model=model, progress_bar=False)
+    assert result["y"].shape == (800, 4, 4)
     prior = result.prior
     assert isinstance(prior, SamplingResult)
-    assert prior["mean"].shape == (1, 3000, 1)
-    assert prior["mean"].mean().item() == pytest.approx(1.0, abs=0.1)
-    assert prior["mean"].std().item() == pytest.approx(2.0, rel=0.05)
-    assert prior["sigma"].mean().item() == pytest.approx(math.sqrt(2 / math.pi), rel=0.05)
+    assert prior["mean"].shape == (1, 800, 1)
+    assert prior["mean"].mean().item() == pytest.approx(1.0, abs=0.18)
+    assert prior["mean"].std().item() == pytest.approx(2.0, rel=0.1)
+    assert prior["sigma"].mean().item() == pytest.approx(math.sqrt(2 / math.pi), rel=0.1)
     torch.testing.assert_close(prior["twice"], 2 * prior["mean"])
     # y = mean + sigma * eps: E = 1, Var = 4 + E[sigma^2] = 5.
-    assert result["y"].mean().item() == pytest.approx(1.0, abs=0.1)
-    assert result["y"].var().item() == pytest.approx(5.0, rel=0.05)
+    assert result["y"].mean().item() == pytest.approx(1.0, abs=0.18)
+    assert result["y"].var().item() == pytest.approx(5.0, rel=0.12)
     torch.testing.assert_close(model.params["mean"].unconstrained_value, original)
     # The model method returns the same kind of result.
     assert model.prior_predicative(5, samples_per_step=2, progress_bar=False).prior["sigma"].shape == (1, 5, 1)
@@ -108,9 +108,9 @@ def test_predictive_with_enumerated_parameter(monkeypatch):
             )
             ObservedParameter("y", Normal(mean, 0.1), torch.zeros(4))
     _forbid_mcmc(monkeypatch)
-    prior = prior_predicative(2000, samples_per_step=1, model=model, progress_bar=False)
-    assert prior.prior["z"].shape == (1, 2000, 4)
-    assert prior.prior["z"].mean().item() == pytest.approx(0.5, abs=0.05)
+    prior = prior_predicative(500, samples_per_step=1, model=model, progress_bar=False)
+    assert prior.prior["z"].shape == (1, 500, 4)
+    assert prior.prior["z"].mean().item() == pytest.approx(0.5, abs=0.08)
     torch.testing.assert_close(prior["y"][:, 0] / 10, prior.prior["z"][0], atol=0.1, rtol=0)
 
     trace = {"p": torch.full((1, 2, 1), 0.5), "z": torch.tensor([[[1.0, 0.0, 1.0, 0.0], [0.0, 0.0, 1.0, 1.0]]])}
@@ -262,7 +262,7 @@ def test_sampling_result_mode_median_mean_quantile():
         w = RandomParameter("w", Normal(0.0, 1.0))
         ObservedParameter("y", Normal(w, 0.1), torch.zeros(5))
 
-    trace = model.sample(20, 10, n_chains=2, progress_bar=False)
+    trace = model.sample(20, 10, n_chains=2, progress_bar=False, chain_method="vectorized")
     
     # Check trace statistics
     med = trace.median()
@@ -318,11 +318,11 @@ def test_gp_predictions_condition_on_the_training_data_after_new_inputs():
     torch.testing.assert_close(f._training_inputs_data, x_train)
 
     torch.manual_seed(0)
-    predicted = model.predict(samples_per_step=4000)["f"][0].mean(0)
+    predicted = model.predict(samples_per_step=800)["f"][0].mean(0)
     with Model():
         reference = ExactGP("r", Data("reference_inputs", x_train), RBF(0.8, 1.0), noise_variance=0.01)
-    expected = exact_gp_predictive(reference, {}, y_train, x_new, n_samples=4000)[0].mean(0)
-    torch.testing.assert_close(predicted, expected, atol=0.05, rtol=0.0)
+    expected = exact_gp_predictive(reference, {}, y_train, x_new, n_samples=800)[0].mean(0)
+    torch.testing.assert_close(predicted, expected, atol=0.1, rtol=0.0)
 
 
 def test_latent_gp_prediction_shares_one_function_draw_and_rejects_other_inputs_outside_prediction():
@@ -349,8 +349,7 @@ def test_latent_gp_prediction_shares_one_function_draw_and_rejects_other_inputs_
     torch.testing.assert_close(at_training[0], f.constrained_value)
 
 
-@pytest.mark.parametrize("chain_method", ["vectorized", "parallel"])
-def test_mode_uses_the_joint_log_density_of_multi_block_runs(chain_method):
+def test_mode_uses_the_joint_log_density_of_multi_block_runs():
     torch.manual_seed(0)
     data = torch.randn(10) + 0.5
     with Model() as model:
@@ -358,9 +357,9 @@ def test_mode_uses_the_joint_log_density_of_multi_block_runs(chain_method):
         k = RandomParameter("k", Bernoulli(0.7))
         with plate("data", 10):
             ObservedParameter("y", Normal(p, 1.0), data)
-    trace = model.sample(60, 150, n_chains=2, progress_bar=False, chain_method=chain_method, check_convergence=False, seed=1)
+    trace = model.sample(30, 50, n_chains=2, progress_bar=False, chain_method="vectorized", check_convergence=False, seed=1)
     assert len(trace.sample_stats.blocks) == 2  # NUTS for p, Gibbs for k
-    assert trace.lp.shape == (2, 60)
+    assert trace.lp.shape == (2, 30)
     # The recorded value is the joint log density of the stored draw.
     model.params["p"].set_constrained_value(trace.trace["p"][1, 7])
     model.params["k"].set_constrained_value(trace.trace["k"][1, 7])

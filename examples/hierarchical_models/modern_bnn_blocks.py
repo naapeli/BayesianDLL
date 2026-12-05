@@ -37,7 +37,7 @@ from BayesianDLL.Variational import bbvi
 
 torch.manual_seed(12)
 
-n_obs = 70
+n_obs = 48
 n_hidden = 8
 x_raw = torch.cat([
     torch.linspace(-2.6, -0.4, n_obs // 2, dtype=torch.float64),
@@ -125,9 +125,9 @@ for seed_idx, act_name in enumerate(ACTIVATIONS):
     torch.manual_seed(10 + seed_idx)
     model, x_in, _ = build_model(act_name)
     guide = Guide(model, default_family="mean_field", init_scale=0.05)
-    history = bbvi(model, guide, n_samples=4, epochs=1200, lr=0.02, lrd=0.999,
+    history = bbvi(model, guide, n_samples=2, epochs=450, lr=0.035, lrd=0.997,
                    callback_frequency=10, verbose=False)
-    trace = guide.sample(300)
+    trace = guide.sample(200)
     f_draws = eval_network(act_name, trace, grid)
     rms = (f_draws.mean(0) - target_fn(grid_raw))[grid_raw.abs() <= 2.6].square().mean().sqrt().item()
     print(f"{act_name:>4}: final ELBO {sum(history[-15:]) / 15:7.2f}, "

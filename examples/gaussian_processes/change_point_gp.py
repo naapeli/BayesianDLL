@@ -40,7 +40,7 @@ def true_function(x):
     return torch.sin(0.5 * x) + 0.8 * torch.sin(5.0 * x) * torch.sigmoid(5.0 * (x - true_change))
 
 
-n = 80
+n = 60
 x = torch.sort(torch.rand(n, dtype=torch.float64) * 10.0).values
 y = true_function(x) + 0.15 * torch.randn_like(x)
 
@@ -81,9 +81,10 @@ with Model() as model:
 # Type-II MAP provides a starting point near a mode, and four chains of
 # NUTS then sample the joint posterior.
 
-model.find_map(lr=0.05, epochs=200, verbose=False)
+model.find_map(lr=0.06, epochs=120, verbose=False)
 start = time.perf_counter()
-trace = model.sample(200, 150, n_chains=4, init_scale=0.1, seed=0, progress_bar=False)
+trace = model.sample(120, 100, n_chains=2, init_scale=0.1, max_depth=5, seed=0,
+                     chain_method="vectorized", progress_bar=False)
 elapsed = time.perf_counter() - start
 summary = trace.summary(include_deterministic=True)
 print(summary)
@@ -102,7 +103,7 @@ print(f"change point: median {change.median():.2f}, 90% interval [{low:.2f}, {hi
 
 grid = torch.linspace(0.0, 10.0, 400, dtype=torch.float64)
 inputs.set_value(grid)
-draws = model.posterior_predicative(trace.thin(10), samples_per_step=5, progress_bar=False)["f"].reshape(-1, grid.numel())
+draws = model.posterior_predicative(trace.thin(4), samples_per_step=3, progress_bar=False)["f"].reshape(-1, grid.numel())
 lower, median, upper = torch.quantile(draws, torch.tensor([0.05, 0.5, 0.95], dtype=draws.dtype), dim=0)
 
 fig = plt.figure(figsize=(12, 5), layout="constrained")

@@ -2,7 +2,7 @@
 Sparse GP Classification with Learned Inducing Points
 =====================================================
 
-Three hundred points in the plane lie on two interleaved spirals, one per
+Two hundred points in the plane lie on two interleaved spirals, one per
 class. The decision boundary winds between the arms, so the log-odds
 function must change sign several times along every ray from the centre.
 We model the log-odds of class 1 as an unknown smooth function ``f(x)`` of
@@ -15,7 +15,7 @@ Gaussian, so ``f`` cannot be integrated out and has to be inferred together
 with the hyperparameters.
 
 **A sparse latent GP.** ``LatentGP`` (with ``inducing_points``) summarises the function by its
-values ``u`` at ``m = 24`` *inducing inputs* ``Z`` and interpolates them with
+values ``u`` at ``m = 18`` *inducing inputs* ``Z`` and interpolates them with
 the kernel, ``f(X) = K_XZ K_ZZ⁻¹ u``. This is the DTC ("projected process")
 approximation: the prior covariance of ``f`` is
 ``Q = K_XZ K_ZZ⁻¹ K_ZX`` instead of ``K_XX``, and only ``m x m`` matrices are
@@ -27,8 +27,8 @@ its hyperparameters.
 
 **Why learn Z.** Under DTC the function can only bend where there are
 inducing inputs: it is a combination of ``m`` kernel bumps centred at ``Z``.
-Twenty-four bumps are enough to trace the spiral boundary, but only if they
-sit in the right places. We start from 24 randomly chosen training points
+Eighteen bumps are enough to trace the spiral boundary, but only if they
+sit in the right places. We start from 18 randomly chosen training points
 (plus a little jitter), make ``Z`` a ``RandomParameter`` with a broad Normal
 prior, and move it by gradient-based optimisation. Its hand-derived gradient
 goes through the kernel's ``input_vjp``. The workflow is
@@ -81,12 +81,12 @@ def two_spirals(n, noise=0.08):
     return x + noise * torch.randn(n, 2, dtype=torch.float64), label
 
 
-n, m = 300, 24
+n, m = 200, 18
 x, y = two_spirals(n)
-x_test, y_test = two_spirals(2000)
+x_test, y_test = two_spirals(600)
 z_start = x[torch.randperm(n)[:m]] + 0.1 * torch.randn(m, 2, dtype=torch.float64)
 
-grid_1d = torch.linspace(-2.3, 2.3, 70, dtype=torch.float64)
+grid_1d = torch.linspace(-2.3, 2.3, 45, dtype=torch.float64)
 mesh_x, mesh_y = torch.meshgrid(grid_1d, grid_1d, indexing="xy")
 grid = torch.stack([mesh_x.reshape(-1), mesh_y.reshape(-1)], dim=-1)
 
@@ -137,9 +137,9 @@ plt.show()
 
 map_model, map_f = build(None)
 steps, objective, paths = [0], [map_model.model_log_prob().item()], [z_start.clone()]
-for chunk in range(20):
-    map_model.find_map(lr=0.03, epochs=50, verbose=False)
-    steps.append(50 * (chunk + 1))
+for chunk in range(10):
+    map_model.find_map(lr=0.04, epochs=40, verbose=False)
+    steps.append(40 * (chunk + 1))
     objective.append(map_model.model_log_prob().item())
     paths.append(map_model.params["z"].constrained_value.clone())
 paths = torch.stack(paths)  # (n_records, m, 2)
@@ -173,12 +173,12 @@ guides, histories, models, functions = {}, {}, {}, {}
 for label, inducing in (("random Z", z_start), ("learned Z", z_learned)):
     models[label], functions[label] = build(inducing)
     guides[label] = Guide(models[label], default_family="full_rank", init_scale=0.05)
-    histories[label] = bbvi(models[label], guides[label], n_samples=1, epochs=800, lr=0.02, lrd=0.998,
+    histories[label] = bbvi(models[label], guides[label], n_samples=1, epochs=350, lr=0.03, lrd=0.997,
                             callback_frequency=1, verbose=False)
-    print(f"{label}: final ELBO {sum(histories[label][-200:]) / 200:.1f}")
+    print(f"{label}: final ELBO {sum(histories[label][-100:]) / 100:.1f}")
 
 
-def moving_average(values, width=50):
+def moving_average(values, width=30):
     values = torch.tensor(values)
     return values.unfold(0, width, 1).mean(-1)
 
@@ -186,8 +186,8 @@ def moving_average(values, width=50):
 fig, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
 for (label, history), color in zip(histories.items(), ("tab:red", "tab:green")):
     ax.plot(history, color=color, alpha=0.2, linewidth=0.6)
-    ax.plot(range(49, len(history)), moving_average(history), color=color, label=f"{label} (moving average)")
-final = [sum(h[-200:]) / 200 for h in histories.values()]
+    ax.plot(range(29, len(history)), moving_average(history), color=color, label=f"{label} (moving average)")
+final = [sum(h[-100:]) / 100 for h in histories.values()]
 ax.set(xlabel="BBVI epoch", ylabel="ELBO estimate", title="Evidence lower bound with Z fixed",
        ylim=(min(final) - 80, max(final) + 25))
 ax.legend(loc="lower right", fontsize="small")
@@ -202,7 +202,7 @@ plt.show()
 
 nuts_model, nuts_f = models["learned Z"], functions["learned Z"]
 start = time.perf_counter()
-trace = nuts_model.sample(120, 120, n_chains=4, chain_method="vectorized", max_depth=5, seed=1, progress_bar=False)
+trace = nuts_model.sample(80, 80, n_chains=2, chain_method="vectorized", max_depth=5, seed=1, progress_bar=False)
 elapsed = time.perf_counter() - start
 summary = trace.summary()
 print(summary.loc[["log_lengthscale[0]", "log_variance[0]"]])
@@ -263,7 +263,7 @@ def usefulness(model, draws, z):
 
 
 nuts_draws = trace.thin(2)
-variational_draws = {label: guide.sample(300) for label, guide in guides.items()}
+variational_draws = {label: guide.sample(120) for label, guide in guides.items()}
 partners = {}
 for label, z in (("random Z", z_start), ("learned Z", z_learned)):
     near_data, partners[label] = usefulness(models[label], variational_draws[label], z)

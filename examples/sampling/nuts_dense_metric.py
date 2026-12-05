@@ -67,7 +67,7 @@ with Model() as model:
 runs = {}
 for metric in ("diag", "dense", "low_rank"):
     start = time.perf_counter()
-    result = model.sample(1000, 500, n_chains=4, seed=1, metric=metric, delta=0.85, progress_bar=False,
+    result = model.sample(300, 200, n_chains=2, seed=1, metric=metric, delta=0.85, progress_bar=False,
                           chain_method="vectorized")
     seconds = time.perf_counter() - start
     ess = effective_sample_size({"c": result["coefficients"]})["c"].min().item()

@@ -33,7 +33,7 @@ torch.manual_seed(0)
 def metropolis_draws(distribution, seed):
     with Model() as model:
         RandomParameter("x", distribution, sampler="metropolis")
-    result = sample(4000, 1000, n_chains=4, model=model, seed=seed, chain_method="vectorized", progress_bar=False)
+    result = sample(1500, 400, n_chains=2, model=model, seed=seed, chain_method="vectorized", progress_bar=False)
     draws = {"x": result["x"].double()}
     print(f"{type(distribution).__name__:12s}: R-hat {gelman_rubin(draws)['x'].max():.3f}, "
           f"bulk ESS {effective_sample_size(draws)['x'].min():6.0f} of {draws['x'].numel()} draws, "

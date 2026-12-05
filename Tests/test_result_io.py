@@ -66,7 +66,7 @@ def test_save_load_mcmc_with_summary_and_loo(tmp_path):
         DeterministicParameter("double_mu", lambda mu: 2.0 * mu, lambda mu: {"mu": torch.full_like(mu, 2.0)}, [mu])
         ObservedParameter("y", Normal(mu, 1.0), y_obs)
 
-    result = model.sample(100, 50, n_chains=2, progress_bar=False, check_convergence=False, seed=1)
+    result = model.sample(40, 30, n_chains=2, progress_bar=False, check_convergence=False, seed=1, chain_method="vectorized")
     path = tmp_path / "mcmc_result.pt"
     result.save(path)
 
@@ -87,7 +87,7 @@ def test_save_load_mcmc_with_summary_and_loo(tmp_path):
     torch.testing.assert_close(loaded.median()["mu"], result.median()["mu"])
     torch.testing.assert_close(loaded.mode()["mu"], result.mode()["mu"])
     torch.testing.assert_close(loaded.quantile(0.25)["mu"], result.quantile(0.25)["mu"])
-    assert loaded.thin(2)["mu"].shape == (2, 50, 1)
+    assert loaded.thin(2)["mu"].shape == (2, 20, 1)
 
 
 @pytest.mark.integration
@@ -100,7 +100,7 @@ def test_save_load_multiblock_and_enumerated(tmp_path):
         z = RandomParameter("z", Bernoulli(0.5), shape=4, marginalize=True)
         ObservedParameter("y", Normal(mu + z, sigma), y_obs)
 
-    result = model.sample(80, 40, n_chains=2, progress_bar=False, check_convergence=False, seed=2)
+    result = model.sample(30, 20, n_chains=2, progress_bar=False, check_convergence=False, seed=2, chain_method="vectorized")
     assert result.sample_stats.samplers == ["nuts", "slice"]
     assert "joint_lp" in result.sample_stats[-1]
     assert "z" in result.enumerated_probs
@@ -123,7 +123,7 @@ def test_save_load_smc_result(tmp_path):
         mu = RandomParameter("mu", Normal(0.0, 2.0))
         ObservedParameter("y", Normal(mu, 1.0), y_obs)
 
-    result = sample_smc(model, n_particles=100, kernel="metropolis", seed=0, progress_bar=False)
+    result = sample_smc(model, n_particles=40, kernel="metropolis", seed=0, progress_bar=False)
     assert result.log_marginal_likelihood is not None
     assert result.beta_schedule is not None
     assert result.kernel == "metropolis"

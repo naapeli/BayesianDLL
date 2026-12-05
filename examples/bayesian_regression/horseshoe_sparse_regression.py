@@ -3,11 +3,11 @@ Sparse Linear Regression with Horseshoe Priors
 ==============================================
 
 In a high-dimensional sparse regression where the number of candidate
-predictors approaches the number of observations (:math:`P = 20`,
-:math:`N = 22`) and only a few carry true signal (:math:`p_0 = 3`), an
+predictors approaches the number of observations (:math:`P = 14`,
+:math:`N = 18`) and only a few carry true signal (:math:`p_0 = 3`), an
 isotropic Gaussian prior faces an unavoidable trade-off:
 
-* a **wide** ``Normal(0, 2)`` prior leaves large estimates on the 17 irrelevant
+* a **wide** ``Normal(0, 2)`` prior leaves large estimates on the 11 irrelevant
   predictors and overfits out of sample;
 * a **tight** ``Normal(0, 0.5)`` (ridge) prior damps the noise predictors but
   severely biases the 3 large signals toward zero.
@@ -40,10 +40,10 @@ from BayesianDLL.Evaluation import effective_sample_size, gelman_rubin
 torch.manual_seed(7)
 dtype = torch.float64
 
-n_train, n_test, n_features = 22, 200, 20
+n_train, n_test, n_features = 18, 120, 14
 true_alpha = 0.5
 true_sigma = 0.8
-active_idx = [2, 8, 15]
+active_idx = [2, 6, 11]
 true_beta = torch.zeros(n_features, dtype=dtype)
 true_beta[torch.tensor(active_idx)] = torch.tensor([3.5, -3.0, 2.5], dtype=dtype)
 
@@ -86,7 +86,7 @@ fits = {}
 for kind in ("RegularizedHorseshoe", "Horseshoe", "Normal(0, 2)", "Normal(0, 0.5)"):
     model = build_model(kind)
     res = model.sample(
-        150, 200, n_chains=4, delta=0.96, max_depth=6, chain_method="vectorized",
+        60, 80, n_chains=2, delta=0.88, max_depth=5, chain_method="vectorized",
         check_convergence=False, progress_bar=False, seed=3,
     )
     beta_draws = res["beta"].reshape(-1, n_features)
@@ -108,7 +108,7 @@ for kind in ("RegularizedHorseshoe", "Horseshoe", "Normal(0, 2)", "Normal(0, 0.5
 # %%
 # Selective shrinkage vs. global Gaussian shrinkage
 # -------------------------------------------------
-# ``RegularizedHorseshoe`` and ``Horseshoe`` collapse the 17 irrelevant
+# ``RegularizedHorseshoe`` and ``Horseshoe`` collapse the 11 irrelevant
 # predictors to near zero while recovering all 3 true signals accurately,
 # achieving less than half the out-of-sample RMSE of wide ``Normal(0, 2)`` and
 # roughly a quarter the RMSE of tight ``Normal(0, 0.5)``.
@@ -138,8 +138,8 @@ for kind, (_, beta_draws, _, _, _) in fits.items():
 ax.scatter(idx, true_beta, marker="x", s=60, color="black", zorder=5, label="true coefficient")
 ax.axhline(0.0, color="grey", linestyle=":", lw=1)
 ax.set_xticks(idx, [str(j) for j in range(n_features)])
-ax.set(xlabel="predictor index (active: 2, 8, 15)", ylabel=r"coefficient $\beta_j$",
-       title="Posterior medians and 90% credible intervals (N = 22, P = 20)")
+ax.set(xlabel="predictor index (active: 2, 6, 11)", ylabel=r"coefficient $\beta_j$",
+       title="Posterior medians and 90% credible intervals (N = 18, P = 14)")
 ax.legend(frameon=False, fontsize="small", loc="upper right")
 
 ax = axes[1]
@@ -152,7 +152,7 @@ noise_maes = [fits[k][3] for k in kinds]
 rmses = [fits[k][2] for k in kinds]
 ax.bar(x_k - width, rmses, width=width, color="C4", alpha=0.85, label="test RMSE")
 ax.bar(x_k, signal_maes, width=width, color="C0", alpha=0.85, label="signal MAE (3 active)")
-ax.bar(x_k + width, noise_maes, width=width, color="C3", alpha=0.85, label="noise MAE (17 zero)")
+ax.bar(x_k + width, noise_maes, width=width, color="C3", alpha=0.85, label="noise MAE (11 zero)")
 ax.axhline(true_sigma, color="black", linestyle="--", lw=1.2, label=f"oracle noise ({true_sigma:.1f})")
 ax.set_xticks(x_k, short_labels)
 ax.set(ylabel="Error", title="Out-of-sample RMSE and coefficient error")

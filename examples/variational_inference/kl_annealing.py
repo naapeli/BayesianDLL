@@ -24,9 +24,9 @@ likelihood shapes the guide first and the prior and entropy come in
 gradually. From epoch ``W`` on this is plain bbvi, and the recorded ELBO is
 always the true one (:math:`w = 1`), also during the warm-up.
 
-Here a network with two hidden layers of 30 tanh units is fitted to the
+Here a network with two hidden layers of 20 tanh units is fitted to the
 signal :math:`\sin(1.5 x) + 0.5 \sin(3.5 x)` by mean-field VI from a random
-initialisation, with and without a 2500-epoch warm-up (same seeds, learning
+initialisation, with and without an 800-epoch warm-up (same seeds, learning
 rate and number of epochs). Without it the guide collapses to a nearly
 constant mean; with it the fit follows the signal. The collapsed run ends
 with the *higher* ELBO; the last section shows why. Annealing is a way to
@@ -44,8 +44,8 @@ from BayesianDLL.Deterministic import Exp, Tanh
 from BayesianDLL.Distributions import Normal
 from BayesianDLL.Variational import bbvi
 
-widths = [1, 30, 30, 1]
-n_observations = 200
+widths = [1, 20, 20, 1]
+n_observations = 120
 torch.manual_seed(0)
 signal = lambda t: torch.sin(1.5 * t) + 0.5 * torch.sin(3.5 * t)
 x_raw = torch.linspace(-3.0, 3.0, n_observations, dtype=torch.float64)
@@ -86,7 +86,7 @@ def build_model():
 # of its outgoing weight exceeds 0.1; a pruned unit has a mean of about zero.
 # The RMS error compares the predictive mean with the true signal.
 
-epochs, warmup = 3500, 2500
+epochs, warmup = 1200, 800
 grid_raw = torch.linspace(-3.0, 3.0, 200, dtype=torch.float64)
 grid = (grid_raw - x_mean) / x_std
 
@@ -98,7 +98,7 @@ for label, annealing in (("no annealing", None), (f"{warmup}-epoch warm-up", war
     torch.manual_seed(2)
     guide = Guide(model, default_family="mean_field", init_scale=0.05)
     start = time.perf_counter()
-    history = bbvi(model, guide, n_samples=2, epochs=epochs, lr=0.02, lrd=0.9995, callback_frequency=10, verbose=False, kl_annealing=annealing)
+    history = bbvi(model, guide, n_samples=2, epochs=epochs, lr=0.03, lrd=0.999, callback_frequency=10, verbose=False, kl_annealing=annealing)
     elapsed = time.perf_counter() - start
     draws = {k: v.flatten(0, 1) for k, v in guide.sample(200).items()}
     outputs = []
@@ -139,7 +139,7 @@ for label, (history, _, weights) in results.items():
     smooth = torch.tensor(history, dtype=torch.float64).unfold(0, 10, 1).mean(1)  # moving average over 100 epochs
     axes[1, 0].plot(epoch_axis[9:], smooth, color=colors[label], label=label)
     axes[1, 1].plot(weights, "o", color=colors[label], label=label)
-axes[1, 0].set(xlabel="epoch", ylabel="ELBO (100-epoch average)", ylim=(-700, -300), title="Optimisation")
+axes[1, 0].set(xlabel="epoch", ylabel="ELBO (100-epoch average)", ylim=(-600, -180), title="Optimisation")
 axes[1, 0].legend(fontsize="small", loc="lower right")
 weight_axis = axes[1, 0].twinx()
 weight_axis.plot(epoch_axis, [min(1.0, t / warmup) for t in epoch_axis], color="gray", ls=":")
@@ -164,7 +164,7 @@ plt.show()
 # every weight it uses, at a cost of about :math:`\log(1 / s)` nats each. The
 # remaining weight noise still makes every sampled function wobble, so the
 # learned noise scale stays well above the true one, which caps what the
-# better fit gains in likelihood. With 200 observations the fit gains less
+# better fit gains in likelihood. With 120 observations the fit gains less
 # likelihood than it pays in KL, so the ELBO prefers the prior: annealing
 # reaches the better fit, but the ELBO scores it lower. The likelihood grows
 # with the number of observations and the KL does not; with 2000 observations

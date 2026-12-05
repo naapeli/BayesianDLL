@@ -54,11 +54,12 @@ with Model() as model:
 # -----------------------------------
 
 guide = Guide(model, default_family="full_rank")
-history = bbvi(model, guide, n_samples=4, epochs=800, lr=0.03, lrd=0.998, callback_frequency=5, verbose=False)
-variational = guide.sample(1200)
+history = bbvi(model, guide, n_samples=2, epochs=400, lr=0.05, lrd=0.996, callback_frequency=5, verbose=False)
+variational = guide.sample(400)
 print(f"final ELBO estimate: {sum(history[-20:]) / 20:.2f}")
 
-nuts = model.sample(n_samples=300, warmup_length=300, n_chains=4, progress_bar=False, seed=0, delta=0.9)
+nuts = model.sample(n_samples=150, warmup_length=150, n_chains=2, progress_bar=False, seed=0, delta=0.85,
+                    chain_method="vectorized")
 summary = nuts.summary()
 print(summary)
 print(f"NUTS: {sum(nuts.divergences)} divergences, largest R-hat {summary['r_hat'].max():.3f}")
@@ -72,7 +73,7 @@ print(f"NUTS: {sum(nuts.divergences)} divergences, largest R-hat {summary['r_hat
 # It widens outside the data range ``[0, 1]``.
 
 traces = {"full-rank guide": variational, "NUTS": nuts}
-predictive_traces = {label: trace.thin(4) for label, trace in traces.items()}  # 300 draws each
+predictive_traces = {label: trace.thin(2) for label, trace in traces.items()}
 colors = {"full-rank guide": "C0", "NUTS": "black"}
 x_new = torch.linspace(-0.2, 1.2, 120, dtype=torch.float64)
 
@@ -95,7 +96,7 @@ upper_axes[1].legend(fontsize="small")
 ax = top[1].subplots()
 inputs.set_value(x_new)
 for label, trace in predictive_traces.items():
-    draws = model.posterior_predicative(trace, samples_per_step=4, progress_bar=False)["f"].reshape(-1, x_new.numel())
+    draws = model.posterior_predicative(trace, samples_per_step=2, progress_bar=False)["f"].reshape(-1, x_new.numel())
     lower, upper = draws.quantile(torch.tensor([0.025, 0.975], dtype=torch.float64), dim=0)
     ax.plot(x_new, draws.mean(0), color=colors[label], label=f"{label} mean")
     ax.fill_between(x_new, lower, upper, color=colors[label], alpha=0.15, label=f"{label} 95% band")

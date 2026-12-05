@@ -31,7 +31,7 @@ from BayesianDLL.Distributions import Beta, Gamma, Hurdle, Poisson
 
 torch.manual_seed(11)
 
-n_obs = 400
+n_obs = 250
 pi_true, rate_true = 0.5, 3.0
 y = Hurdle(Poisson(rate_true), pi_true).sample(n_obs)
 print(f"observed zero fraction: {(y == 0).double().mean():.3f}, mean count: {y.mean():.2f}, mean positive count: {y[y > 0].mean():.2f}")
@@ -57,7 +57,7 @@ with Model() as plain:
 fits = {}
 for label, model in (("hurdle", hurdle), ("plain Poisson", plain)):
     start = time.perf_counter()
-    fits[label] = model.sample(400, 300, n_chains=4, seed=1, progress_bar=False, chain_method="vectorized")
+    fits[label] = model.sample(150, 150, n_chains=2, seed=1, progress_bar=False, chain_method="vectorized")
     elapsed = time.perf_counter() - start
     summary = fits[label].summary()
     print(f"\n{label} model")
@@ -74,7 +74,7 @@ print(f"\ntrue values: pi = {pi_true}, rate = {rate_true}")
 # and leaves far too few zeros. The hurdle model reproduces the zero
 # fraction and the whole histogram.
 
-n_draws = 400
+n_draws = 200
 replicates = {}
 for label in fits:
     draws = fits[label]

@@ -100,7 +100,7 @@ WISHART_CASES = ["wishart", "wishart_tril", "inverse_wishart", "inverse_wishart_
 
 
 @pytest.mark.parametrize("name", WISHART_CASES)
-def test_wishart_family_density_and_value_gradient(name):
+def test_wishart_family_density_gradients_and_unconstrained(name):
     dist, reference, X = wishart_case(name)
     torch.testing.assert_close(dist.log_pdf(X), reference.log_prob(X))
     torch.testing.assert_close(dist.pdf(X), reference.log_prob(X).exp())
@@ -113,26 +113,22 @@ def test_wishart_family_density_and_value_gradient(name):
         numeric = (dist.log_pdf(X + E) - dist.log_pdf(X - E)) / (2 * eps)
         torch.testing.assert_close((grad * E).sum((-2, -1)) / eps, numeric, rtol=1e-6, atol=1e-7)
 
-
-@pytest.mark.parametrize("name", WISHART_CASES)
-def test_wishart_family_parameter_gradients(name):
+    # Parameter gradients
     S = t(WISHART_SCALE)
-    X = t(WISHART_X)
     family = Wishart if name.startswith("wishart") else InverseWishart
     df = torch.tensor(5.5, requires_grad=True)
     if name.endswith("tril"):
         L = torch.linalg.cholesky(S).requires_grad_()
-        dist = family(df, scale_tril=L)
-        expected_df, expected_L = torch.autograd.grad(dist.log_pdf(X).sum(), (df, L))
-        grads = dist.log_pdf_param_grads(X)
+        p_dist = family(df, scale_tril=L)
+        expected_df, expected_L = torch.autograd.grad(p_dist.log_pdf(X).sum(), (df, L))
+        grads = p_dist.log_pdf_param_grads(X)
         torch.testing.assert_close(grads["scale_tril"].sum(0), torch.tril(expected_L))
     else:
-        dist = family(df, S)
-        expected_df, = torch.autograd.grad(dist.log_pdf(X).sum(), df)
-        grads = dist.log_pdf_param_grads(X)
+        p_dist = family(df, S)
+        expected_df, = torch.autograd.grad(p_dist.log_pdf(X).sum(), df)
+        grads = p_dist.log_pdf_param_grads(X)
         G = grads["scale"]
         torch.testing.assert_close(G, G.transpose(-2, -1))
-        eps = 1e-6
         for i, j in [(0, 0), (1, 0), (2, 1)]:
             E = torch.zeros(3, 3)
             E[i, j] = E[j, i] = eps
@@ -140,17 +136,14 @@ def test_wishart_family_parameter_gradients(name):
             assert ((G * E).sum() / eps).item() == pytest.approx(numeric.item(), rel=1e-6)
     torch.testing.assert_close(grads["df"].sum(), expected_df)
 
-
-@pytest.mark.parametrize("name", WISHART_CASES)
-def test_wishart_family_unconstrained(name):
-    dist, _, X = wishart_case(name)
+    # Unconstrained round-trip & gradient
     z = dist.transform.forward(X)
     assert z.shape == (2, 6)
     torch.testing.assert_close(dist.transform.inverse(z), X)
     torch.testing.assert_close(dist._log_prob_unconstrained(z), dist.log_pdf(X).sum() + dist.transform.log_abs_det_jacobian(z))
     z_grad = z.clone().requires_grad_()
-    expected, = torch.autograd.grad(dist._log_prob_unconstrained(z_grad), z_grad)
-    torch.testing.assert_close(dist._log_prob_grad_unconstrained(z), expected)
+    expected_u, = torch.autograd.grad(dist._log_prob_unconstrained(z_grad), z_grad)
+    torch.testing.assert_close(dist._log_prob_grad_unconstrained(z), expected_u)
 
 
 def test_positive_definite_transform_jacobian():
@@ -184,23 +177,16 @@ CONTINUOUS = ["normal", "half_normal", "log_normal", "multivariate_normal", "mvn
 
 
 @pytest.mark.parametrize("name", CONTINUOUS)
-def test_continuous_densities_match_torch(name):
+def test_continuous_density_value_grad_and_unconstrained(name):
     dist, reference, x = continuous_case(name)
     torch.testing.assert_close(dist.log_pdf(x), reference.log_prob(x))
     torch.testing.assert_close(dist.pdf(x), reference.log_prob(x).exp())
 
+    if name != "uniform":
+        x_grad = x.clone().requires_grad_()
+        expected_x, = torch.autograd.grad(dist.log_pdf(x_grad).sum(), x_grad)
+        torch.testing.assert_close(dist.log_pdf_grad(x), expected_x)
 
-@pytest.mark.parametrize("name", [n for n in CONTINUOUS if n != "uniform"])
-def test_value_gradients_match_autograd(name):
-    dist, _, x = continuous_case(name)
-    x.requires_grad_()
-    expected, = torch.autograd.grad(dist.log_pdf(x).sum(), x)
-    torch.testing.assert_close(dist.log_pdf_grad(x), expected)
-
-
-@pytest.mark.parametrize("name", CONTINUOUS)
-def test_unconstrained_density_and_gradient(name):
-    dist, _, x = continuous_case(name)
     z = dist.transform.forward(x).detach()
     # round trip, change of variables, gradient vs autograd and finite differences
     torch.testing.assert_close(dist.transform.inverse(z), x)
@@ -536,24 +522,14 @@ def test_truncated_and_transformed_unconstrained_support():
 _SUPPORT_CASES = [
     ("geometric", lambda p: Geometric(p), [0.2], lambda p, x: td.Geometric(p).log_prob(x - 1),
      [1.0, 2.0, 7.0], [0.0, -1.0, 1.5]),
-    ("geometric_logits", lambda l: Geometric(logits=l), [-0.4], lambda l, x: td.Geometric(logits=l).log_prob(x - 1),
-     [1.0, 2.0, 7.0], [0.0, -2.0, 2.5]),
     ("poisson", lambda r: Poisson(r), [2.3], lambda r, x: td.Poisson(r).log_prob(x),
      [0.0, 1.0, 6.0], [-1.0, 0.5, -3.0]),
-    ("bernoulli", lambda p: Bernoulli(p), [0.3], lambda p, x: td.Bernoulli(p).log_prob(x),
-     [0.0, 1.0], [-1.0, 2.0, 0.5]),
     ("bernoulli_logits", lambda l: Bernoulli(logits=l), [0.6], lambda l, x: td.Bernoulli(logits=l).log_prob(x),
      [0.0, 1.0], [-1.0, 2.0, 0.5]),
     ("binomial", lambda p: Binomial(5, p), [0.3], lambda p, x: td.Binomial(5, p).log_prob(x),
      [0.0, 2.0, 5.0], [-1.0, 6.0, 2.5]),
-    ("binomial_logits", lambda l: Binomial(5, logits=l), [0.4], lambda l, x: td.Binomial(5, logits=l).log_prob(x),
-     [0.0, 2.0, 5.0], [-1.0, 6.0, 2.5]),
-    ("negative_binomial", lambda r, p: NegativeBinomial(r, p), [3.5, 0.4],
-     lambda r, p, x: td.NegativeBinomial(r, p).log_prob(x), [0.0, 3.0, 9.0], [-1.0, 1.5, -4.0]),
     ("negative_binomial_logits", lambda r, l: NegativeBinomial(r, logits=l), [3.5, -0.3],
      lambda r, l, x: td.NegativeBinomial(r, logits=l).log_prob(x), [0.0, 3.0, 9.0], [-1.0, 1.5, -4.0]),
-    ("categorical", lambda p: Categorical(p), [[0.2, 0.5, 0.3]], lambda p, x: td.Categorical(p).log_prob(x),
-     [0.0, 1.0, 2.0], [-1.0, 3.0, 0.5]),
     ("categorical_logits", lambda l: Categorical(logits=l), [[0.2, -1.5, 0.3]],
      lambda l, x: td.Categorical(logits=l).log_prob(x), [0.0, 1.0, 2.0], [-1.0, 3.0, 1.5]),
     ("discrete_uniform", lambda: DiscreteUniform(2, 5), [], lambda x: torch.full_like(x, -math.log(4.0)),

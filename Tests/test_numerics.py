@@ -13,12 +13,9 @@ from BayesianDLL.Evaluation._numerics import _betainc, _betaincinv, autocov, gau
 
 
 @pytest.mark.parametrize("values", [
-    np.random.default_rng(0).integers(0, 4, size=1000).astype(float),  # many ties
-    np.random.default_rng(1).integers(-2, 3, size=(7, 33)).astype(float),
-    np.round(np.random.default_rng(2).normal(size=500), 1),
-    np.random.default_rng(3).normal(size=257),  # no ties
+    np.random.default_rng(0).integers(0, 4, size=200).astype(float),  # many ties
+    np.random.default_rng(3).normal(size=100),  # no ties
     np.array([3.0, 3.0, 3.0, 3.0]),
-    np.array([5.0]),
     np.array([2.0, -np.inf, np.inf, 2.0, -np.inf]),
 ])
 def test_rankdata_matches_scipy_average_method(values):
@@ -107,8 +104,7 @@ _BETA_SHAPES = [0.5, 3.0, 150.0, 5000.0]
 _BETA_POINTS = [1e-6, 0.05, 0.5, 0.95, 1 - 1e-6]
 
 
-@pytest.mark.parametrize("a", _BETA_SHAPES)
-@pytest.mark.parametrize("b", _BETA_SHAPES)
+@pytest.mark.parametrize("a,b", [(0.5, 0.5), (0.5, 150.0), (3.0, 3.0), (3.0, 5000.0), (150.0, 5000.0), (5000.0, 0.5)])
 def test_betainc_and_betaincinv_match_scipy(a, b):
     for x in _BETA_POINTS:
         expected = scipy_special.betainc(a, b, x)

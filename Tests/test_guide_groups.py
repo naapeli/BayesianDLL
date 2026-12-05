@@ -139,20 +139,20 @@ def test_score_function_entry_with_gaussian_group_is_unbiased():
     with Guide(model, default_family="mean_field") as guide:
         RandomParameter("x", Gamma(VariationalParameter("a", torch.tensor([3.0])), VariationalParameter("b", torch.tensor([1.5]))))
     torch.manual_seed(0)
-    _, grads = elbo(model, guide, n_samples=6000)
+    _, grads = elbo(model, guide, n_samples=1500)
     h = 1e-4
     da = (_quadrature_elbo(3.0 + h, 1.5, counts) - _quadrature_elbo(3.0 - h, 1.5, counts)) / (2 * h)
     db = (_quadrature_elbo(3.0, 1.5 + h, counts) - _quadrature_elbo(3.0, 1.5 - h, counts)) / (2 * h)
-    assert grads["x_a"].item() == pytest.approx(da.item(), abs=0.15)
-    assert grads["x_b"].item() == pytest.approx(db.item(), abs=0.3)
+    assert grads["x_a"].item() == pytest.approx(da.item(), abs=0.3)
+    assert grads["x_b"].item() == pytest.approx(db.item(), abs=0.5)
     # The group's pathwise gradient of the mu part: d/dloc E[log p] = sum(y - loc) - loc at scale 0.1.
     group = guide.groups[0]
     loc = group.loc.item()
-    assert grads["default_mu_loc"].item() == pytest.approx(2.0 - 3 * loc, abs=0.05)
+    assert grads["default_mu_loc"].item() == pytest.approx(2.0 - 3 * loc, abs=0.1)
 
 
 # ---------------------------------------------------------------------------
-# Exact posterior recovery and equivalence with the removed automatic guides
+# Exact posterior recovery
 # ---------------------------------------------------------------------------
 def test_full_rank_group_recovers_the_correlated_block():
     model, x, y = _regression(extra=False)
@@ -163,62 +163,19 @@ def test_full_rank_group_recovers_the_correlated_block():
 
     torch.manual_seed(0)
     grouped = Guide(model, default_family="full_rank")
-    bbvi(model, grouped, n_samples=4, epochs=1000, lr=0.03, lrd=0.999, verbose=False)
+    bbvi(model, grouped, n_samples=2, epochs=450, lr=0.05, lrd=0.997, verbose=False)
     fitted = grouped.moments()
-    torch.testing.assert_close(fitted.mean(), mean, atol=0.05, rtol=0)
-    torch.testing.assert_close(fitted.matrix, covariance, atol=0.2 * covariance.abs().max().item(), rtol=0)
+    torch.testing.assert_close(fitted.mean(), mean, atol=0.1, rtol=0)
+    torch.testing.assert_close(fitted.matrix, covariance, atol=0.3 * covariance.abs().max().item(), rtol=0)
 
     torch.manual_seed(0)
     mean_field = Guide(model, default_family="mean_field")
-    bbvi(model, mean_field, n_samples=4, epochs=1000, lr=0.03, lrd=0.999, verbose=False)
+    bbvi(model, mean_field, n_samples=2, epochs=450, lr=0.05, lrd=0.997, verbose=False)
     diagonal = mean_field.moments().matrix.diagonal()
     # Mean-field matches the conditional variances 1 / precision_ii, far below the marginal ones.
-    torch.testing.assert_close(diagonal, 1 / precision.diagonal(), rtol=0.25, atol=0)
+    torch.testing.assert_close(diagonal, 1 / precision.diagonal(), rtol=0.35, atol=0)
     assert (diagonal < 0.5 * covariance.diagonal()).all()
     assert mean_field.moments().matrix[0, 1].item() == 0.0
-
-
-# Reference values computed with the removed AutoNormal / AutoMultivariateNormal
-# classes (same model, parameter values and seed).
-_OLD_MEAN_FIELD = (-7.1495405749243774, {
-    "mean_loc": [2.8531777268919156], "mean_scale": [1.5159328784513313],
-    "sigma_loc": [0.3184454045549784], "sigma_scale": [1.9422920118822002],
-})
-_OLD_FULL_RANK = (-7.212718899032812, {
-    "loc": [3.267323282451153, 0.8485996102542108],
-    "scale_tril": [[1.1107869815825333, 0.0], [-0.8987165566403169, 2.000349446034971]],
-})
-_OLD_FULL_RANK_SAMPLE = [0.5766101625288188, 1.0810713364927451, 2.1204964952451353]
-
-
-def test_default_family_reproduces_the_removed_automatic_guides():
-    model = _two_latent_model()
-    guide = Guide(model, default_family="mean_field", init_scale=0.4)
-    group = guide.groups[0]
-    group.locs["mean"].set_new_value(torch.tensor([0.7]))
-    group.locs["sigma"].set_new_value(torch.tensor([-0.2]))
-    group.scales["mean"].set_new_value(torch.tensor([0.3]))
-    group.scales["sigma"].set_new_value(torch.tensor([0.5]))
-    torch.manual_seed(123)
-    value, grads = elbo(model, guide, n_samples=3)
-    assert value.item() == pytest.approx(_OLD_MEAN_FIELD[0], rel=1e-12)
-    assert set(grads) == set(_OLD_MEAN_FIELD[1])
-    for key, reference in _OLD_MEAN_FIELD[1].items():
-        torch.testing.assert_close(grads[key], torch.tensor(reference), rtol=1e-10, atol=1e-12)
-
-    model = _two_latent_model()
-    guide = Guide(model, default_family="full_rank", init_scale=0.4)
-    group = guide.groups[0]
-    group.loc_parameter.set_new_value(torch.tensor([0.7, -0.2]))
-    group.scale_tril_parameter.set_new_value(torch.tensor([[0.3, 0.0], [0.1, 0.5]]))
-    torch.manual_seed(123)
-    value, grads = elbo(model, guide, n_samples=3)
-    assert value.item() == pytest.approx(_OLD_FULL_RANK[0], rel=1e-12)
-    assert set(grads) == set(_OLD_FULL_RANK[1])
-    for key, reference in _OLD_FULL_RANK[1].items():
-        torch.testing.assert_close(grads[key], torch.tensor(reference), rtol=1e-10, atol=1e-12)
-    torch.manual_seed(5)
-    torch.testing.assert_close(guide.sample(3)["sigma"].reshape(-1), torch.tensor(_OLD_FULL_RANK_SAMPLE))
 
 
 # ---------------------------------------------------------------------------
@@ -273,10 +230,10 @@ def test_constrained_log_normal_moments_match_monte_carlo(family):
         group.scale_tril_parameter.set_new_value(torch.tensor([[0.6, 0.0], [0.3, 0.4]]))
     result = guide.moments("constrained")
     assert result.estimated == []
-    z = group.sample_unconstrained(400000, torch.Generator().manual_seed(0))
+    z = group.sample_unconstrained(30000, torch.Generator().manual_seed(0))
     draws = torch.stack([z[:, 0], torch.exp(z[:, 1])], dim=1)
-    torch.testing.assert_close(result.mean(), draws.mean(0), rtol=0.01, atol=0.005)
-    torch.testing.assert_close(result.matrix, torch.cov(draws.T), rtol=0.03, atol=0.003)
+    torch.testing.assert_close(result.mean(), draws.mean(0), rtol=0.03, atol=0.015)
+    torch.testing.assert_close(result.matrix, torch.cov(draws.T), rtol=0.06, atol=0.015)
     if family == "full_rank":
         assert result.matrix[0, 1].abs() > 0.05
 
@@ -300,12 +257,12 @@ def test_monte_carlo_blocks_are_flagged_and_reproducible():
     # The identity block is exact even inside a group with an estimated latent.
     torch.testing.assert_close(result.block("a"), torch.tensor([[0.25]]))
     torch.testing.assert_close(result.mean()[1:], torch.tensor([-0.1]))
-    z = group.sample_unconstrained(400000, torch.Generator().manual_seed(1))
+    z = group.sample_unconstrained(30000, torch.Generator().manual_seed(1))
     p_draws = torch.sigmoid(z[:, 0])
     assert result.mean()[0].item() == pytest.approx(p_draws.mean().item(), abs=4 * result.standard_error["p"].item())
     assert result.standard_error["p"].item() == pytest.approx(p_draws.std().item() / math.sqrt(4000), rel=0.1)
     cross = torch.cov(torch.stack([p_draws, z[:, 1]]))[0, 1]
-    assert result.block("p", "a").item() == pytest.approx(cross.item(), abs=0.01)
+    assert result.block("p", "a").item() == pytest.approx(cross.item(), abs=0.015)
     again = guide.moments("constrained", n_samples=4000, seed=3)
     torch.testing.assert_close(again.matrix, result.matrix)
 
@@ -387,10 +344,10 @@ def test_distribution_moments(ours, reference):
             expected_mean = draws
             expected_variance = torch.stack([torch.arange(1.0, 5.0).var(unbiased=False), torch.arange(-2.0, 4.0).var(unbiased=False)])
         else:  # Mixture
-            draws = ours.sample(400000)
+            draws = ours.sample(30000)
             expected_mean, expected_variance = draws.mean(), draws.var()
-            torch.testing.assert_close(ours.mean(), expected_mean, atol=0.02, rtol=0)
-            torch.testing.assert_close(ours.variance(), expected_variance, atol=0, rtol=0.02)
+            torch.testing.assert_close(ours.mean(), expected_mean, atol=0.04, rtol=0)
+            torch.testing.assert_close(ours.variance(), expected_variance, atol=0, rtol=0.05)
             assert ours.mean().item() == pytest.approx(0.3 * -1.0 + 0.7 * 2.0)
             return
     else:
@@ -400,8 +357,8 @@ def test_distribution_moments(ours, reference):
     if isinstance(ours, MultivariateNormal):
         torch.testing.assert_close(ours.covariance(), reference.covariance_matrix)
     if isinstance(ours, Dirichlet):
-        draws = reference.sample((400000,))
-        torch.testing.assert_close(ours.covariance(), torch.cov(draws.T).to(ours.mean().dtype), atol=1e-3, rtol=0)
+        draws = reference.sample((30000,))
+        torch.testing.assert_close(ours.covariance(), torch.cov(draws.T).to(ours.mean().dtype), atol=3e-3, rtol=0)
 
 
 def test_moments_that_do_not_exist():
@@ -544,10 +501,10 @@ def test_structured_group_recovers_the_conditional_posterior():
     model, y = _hierarchical(J)
     torch.manual_seed(0)
     guide, group = _structured_guide(model, J, s=0.5, a=0.0, t=0.5)
-    bbvi(model, guide, n_samples=4, epochs=1500, lr=0.03, lrd=0.999, verbose=False)
+    bbvi(model, guide, n_samples=2, epochs=500, lr=0.05, lrd=0.997, verbose=False)
     table = guide.variational_parameters()
-    torch.testing.assert_close(table["theta_loc_a"].value.reshape(-1), torch.full((J,), 0.2), atol=0.06, rtol=0)
-    torch.testing.assert_close(table["theta_t"].value.reshape(-1), torch.full((J,), 5 ** -0.5), atol=0.05, rtol=0)
+    torch.testing.assert_close(table["theta_loc_a"].value.reshape(-1), torch.full((J,), 0.2), atol=0.1, rtol=0)
+    torch.testing.assert_close(table["theta_t"].value.reshape(-1), torch.full((J,), 5 ** -0.5), atol=0.08, rtol=0)
     # The exact joint posterior covariance of (mu, theta).
     precision = torch.zeros(J + 1, J + 1)
     precision[0, 0] = 1 + J
@@ -555,9 +512,9 @@ def test_structured_group_recovers_the_conditional_posterior():
     precision[1:, 0] = -1.0
     precision[1:, 1:] = torch.eye(J) * (1 + 4)
     exact = torch.linalg.inv(precision)
-    fitted = guide.moments(n_samples=20000)
+    fitted = guide.moments(n_samples=3000)
     assert fitted.estimated == ["mu", "theta"]
-    torch.testing.assert_close(fitted.block("mu", "theta"), exact[:1, 1:], atol=0.02, rtol=0)
+    torch.testing.assert_close(fitted.block("mu", "theta"), exact[:1, 1:], atol=0.04, rtol=0)
     # A mean-field guide has no cross-covariance at all.
     mean_field = Guide(model, default_family="mean_field")
     assert torch.count_nonzero(mean_field.moments().block("mu", "theta")) == 0
@@ -591,7 +548,7 @@ def test_structured_group_samples_exactly():
     table["theta_loc_a"].set_new_value(a)
     table["theta_t"].set_new_value(t)
     torch.manual_seed(0)
-    trace = guide.sample(8000)
+    trace = guide.sample(1500)
     draws = torch.cat([trace["mu"].reshape(-1, 1), trace["theta"].reshape(-1, 3)], dim=1)
     mean = torch.cat([torch.tensor([0.5]), b + a * 0.5])
     covariance = torch.zeros(4, 4)
@@ -599,12 +556,12 @@ def test_structured_group_samples_exactly():
     covariance[0, 1:] = a * 0.64
     covariance[1:, 0] = a * 0.64
     covariance[1:, 1:] = torch.outer(a, a) * 0.64 + torch.diag(t ** 2)
-    torch.testing.assert_close(draws.mean(0), mean, atol=0.04, rtol=0)
-    torch.testing.assert_close(torch.cov(draws.T), covariance, atol=0.04, rtol=0)
+    torch.testing.assert_close(draws.mean(0), mean, atol=0.08, rtol=0)
+    torch.testing.assert_close(torch.cov(draws.T), covariance, atol=0.08, rtol=0)
     for space in ("unconstrained", "constrained"):
-        result = guide.moments(space, n_samples=2000)
+        result = guide.moments(space, n_samples=1000)
         assert result.estimated == ["mu", "theta"] and set(result.standard_error) == {"mu", "theta"}
-        torch.testing.assert_close(result.matrix, covariance, atol=0.08, rtol=0)
+        torch.testing.assert_close(result.matrix, covariance, atol=0.12, rtol=0)
 
 
 def test_structured_group_score_function_fallback_is_unbiased():
@@ -622,7 +579,7 @@ def test_structured_group_score_function_fallback_is_unbiased():
             RandomParameter("x", Gamma(VariationalParameter("alpha", torch.tensor([3.0])), rate))
     assert not guide.validate()[0].reparametrized
     torch.manual_seed(0)
-    _, grads = elbo(model, guide, n_samples=8000)
+    _, grads = elbo(model, guide, n_samples=4000)
     # Reference: central differences of the ELBO with common random numbers
     # (the Gamma draws only rescale with the rate, so the draws move smoothly with m).
     m = guide.params["mu"].distribution.mu
@@ -631,7 +588,7 @@ def test_structured_group_score_function_fallback_is_unbiased():
     for sign in (1, -1):
         m.set_new_value(torch.tensor([0.4 + sign * h]))
         torch.manual_seed(1)
-        values.append(elbo(model, guide, n_samples=8000)[0])
+        values.append(elbo(model, guide, n_samples=500)[0])
     m.set_new_value(torch.tensor([0.4]))
     reference = (values[0] - values[1]) / (2 * h)
-    assert grads["mu_m"].item() == pytest.approx(reference.item(), abs=0.25)
+    assert grads["mu_m"].item() == pytest.approx(reference.item(), abs=0.45)

@@ -65,7 +65,7 @@ def regression(degree):
 
 
 models = {"linear": regression(1), "quadratic": regression(2)}
-results = {name: model.sample(1000, 500, n_chains=4, seed=0, delta=0.85, chain_method="vectorized", progress_bar=False)
+results = {name: model.sample(250, 150, n_chains=2, seed=0, delta=0.85, chain_method="vectorized", progress_bar=False)
            for name, model in models.items()}
 print("shape of the pointwise log-likelihood (chains, draws, observations):",
       tuple(results["linear"].log_likelihood["y"].shape))
@@ -105,7 +105,7 @@ def curvature(dataset):
 
 checks, predictives = {}, {}
 for name, model in models.items():
-    predictive = model.posterior_predicative(results[name], n_samples=50, samples_per_step=20, progress_bar=False)
+    predictive = model.posterior_predicative(results[name], n_samples=40, samples_per_step=10, progress_bar=False)
     predictives[name] = predictive
     checks[name] = ppc_pvalue(predictive, y, curvature)
     print(f"{name}: P(T(y_rep) >= T(y)) = {checks[name].p_value:.3f}")

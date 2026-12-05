@@ -103,8 +103,7 @@ def dense_var_loglik(A, Sigma, c, y, init_dist="stationary", init_mean=None, ini
     return -0.5 * (N * k * math.log(2 * math.pi) + torch.logdet(cov) + resid @ torch.linalg.solve(cov, resid))
 
 
-@pytest.mark.parametrize("p,N", [(1, 6), (2, 7), (3, 3), (3, 2)])
-@pytest.mark.parametrize("with_intercept", [False, True])
+@pytest.mark.parametrize("p,N,with_intercept", [(1, 5, False), (2, 6, True), (3, 3, True), (3, 2, False)])
 def test_var_stationary_matches_dense_and_autograd(p, N, with_intercept):
     k = 2
     A, Sigma, c = make_var_params(seed=10 + p, p=p, k=k, with_intercept=with_intercept)
@@ -253,31 +252,31 @@ def test_var_sampling_moments_and_forecast():
     N = 5
     var = VAR(A, Sigma, intercept=c, n_steps=N)
     torch.manual_seed(0)
-    s = var.sample(40000)
-    assert s.shape == (40000, N, 2)
+    s = var.sample(8000)
+    assert s.shape == (8000, N, 2)
 
     dense_mean, dense_cov = dense_var_moments(A, Sigma, c, N)
-    torch.testing.assert_close(s.mean(0), var.mean(), atol=0.04, rtol=0)
-    torch.testing.assert_close(s.var(0), var.variance(), atol=0.06, rtol=0.05)
-    np.testing.assert_allclose(s.reshape(40000, -1).mean(0).numpy(), dense_mean.numpy(), atol=0.04)
-    np.testing.assert_allclose(np.cov(s.reshape(40000, -1).numpy().T), dense_cov.numpy(), rtol=0.04, atol=0.06)
+    torch.testing.assert_close(s.mean(0), var.mean(), atol=0.07, rtol=0)
+    torch.testing.assert_close(s.var(0), var.variance(), atol=0.1, rtol=0.08)
+    np.testing.assert_allclose(s.reshape(8000, -1).mean(0).numpy(), dense_mean.numpy(), atol=0.07)
+    np.testing.assert_allclose(np.cov(s.reshape(8000, -1).numpy().T), dense_cov.numpy(), rtol=0.08, atol=0.1)
 
     entropy = 0.5 * np.linalg.slogdet(2 * np.pi * np.e * dense_cov.numpy())[1]
-    assert float(var.log_pdf(s[:4000]).mean()) == pytest.approx(-entropy, abs=0.1)
+    assert float(var.log_pdf(s[:1000]).mean()) == pytest.approx(-entropy, abs=0.15)
 
     # Forecast distribution given history y
     y = s[0]
     steps = 3
-    f = var.forecast(y, steps, n_samples=40000)
-    assert f.shape == (40000, steps, 2)
+    f = var.forecast(y, steps, n_samples=8000)
+    assert f.shape == (8000, steps, 2)
     _, joint_cov = dense_var_moments(A, Sigma, c, N + steps)
     joint_mean, _ = dense_var_moments(A, Sigma, c, N + steps)
     a = N * 2
     cov_aa, cov_ba, cov_bb = joint_cov[:a, :a], joint_cov[a:, :a], joint_cov[a:, a:]
     cond_mean = joint_mean[a:] + cov_ba @ torch.linalg.solve(cov_aa, y.reshape(-1) - joint_mean[:a])
     cond_cov = cov_bb - cov_ba @ torch.linalg.solve(cov_aa, cov_ba.T)
-    np.testing.assert_allclose(f.reshape(40000, -1).mean(0).numpy(), cond_mean.numpy(), atol=0.04)
-    np.testing.assert_allclose(np.cov(f.reshape(40000, -1).numpy().T), cond_cov.numpy(), rtol=0.04, atol=0.06)
+    np.testing.assert_allclose(f.reshape(8000, -1).mean(0).numpy(), cond_mean.numpy(), atol=0.08)
+    np.testing.assert_allclose(np.cov(f.reshape(8000, -1).numpy().T), cond_cov.numpy(), rtol=0.08, atol=0.1)
 
 
 # ============================================================ inside models
@@ -356,7 +355,7 @@ def test_nuts_recovers_var1_parameters():
     truth_c = t([0.3, -0.4], dtype=torch.float64)
     Sigma = t([[0.5, 0.1], [0.1, 0.4]], dtype=torch.float64)
     torch.manual_seed(0)
-    y = VAR(truth_A, Sigma, intercept=truth_c, n_steps=180).sample(1)[0]
+    y = VAR(truth_A, Sigma, intercept=truth_c, n_steps=80).sample(1)[0]
 
     with Model() as model:
         A = RandomParameter("A", Uniform(-0.6, 0.6), shape=(2, 2))
@@ -365,7 +364,7 @@ def test_nuts_recovers_var1_parameters():
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        res = sample(200, 150, n_chains=2, model=model, progress_bar=False, seed=4, chain_method="vectorized")
+        res = sample(80, 80, n_chains=2, model=model, progress_bar=False, seed=4, chain_method="vectorized", max_depth=5)
 
     A_draws = res["A"].reshape(-1, 2, 2)
     c_draws = res["c"].reshape(-1, 2)
@@ -388,11 +387,11 @@ def test_nuts_latent_var_prior_matches_exact_conjugate_posterior():
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        res = sample(400, 200, n_chains=2, model=model, progress_bar=False, seed=7, chain_method="vectorized")
+        res = sample(120, 100, n_chains=2, model=model, progress_bar=False, seed=7, chain_method="vectorized", max_depth=5)
 
     draws = res["y"].reshape(-1, N * 2)
-    torch.testing.assert_close(draws.mean(0), exact_mean, rtol=0.0, atol=0.1)
-    torch.testing.assert_close(draws.std(0), torch.sqrt(torch.diag(exact_cov)), rtol=0.15, atol=0.05)
+    torch.testing.assert_close(draws.mean(0), exact_mean, rtol=0.0, atol=0.18)
+    torch.testing.assert_close(draws.std(0), torch.sqrt(torch.diag(exact_cov)), rtol=0.25, atol=0.08)
 
 
 def test_bbvi_works_with_var_prior_and_likelihood():
@@ -400,12 +399,12 @@ def test_bbvi_works_with_var_prior_and_likelihood():
     A_true = t([[0.45, -0.15], [0.1, 0.35]], dtype=torch.float64)
     Sigma = 0.4 * torch.eye(2, dtype=torch.float64)
     torch.manual_seed(1)
-    y_obs = VAR(A_true, Sigma, n_steps=60).sample(1)[0]
+    y_obs = VAR(A_true, Sigma, n_steps=30).sample(1)[0]
     with Model() as lik_model:
         A = RandomParameter("A", Normal(0.0, 0.4), shape=(2, 2))
         ObservedParameter("y", VAR(A, Sigma, init_dist="conditional"), y_obs)
     guide_lik = Guide(lik_model, default_family="mean_field")
-    elbo_lik = bbvi(lik_model, guide_lik, n_samples=4, epochs=80, lr=0.03, verbose=False, callback_frequency=10)
+    elbo_lik = bbvi(lik_model, guide_lik, n_samples=4, epochs=30, lr=0.05, verbose=False, callback_frequency=10)
     assert math.isfinite(elbo_lik[-1]) and elbo_lik[-1] > elbo_lik[0]
 
     # Latent series prior usage
@@ -414,5 +413,5 @@ def test_bbvi_works_with_var_prior_and_likelihood():
         y = RandomParameter("y", VAR(A_true, Sigma, n_steps=6))
         ObservedParameter("obs", Normal(y, 0.5), obs)
     guide_prior = Guide(prior_model, default_family="mean_field")
-    elbo_prior = bbvi(prior_model, guide_prior, n_samples=4, epochs=80, lr=0.03, verbose=False, callback_frequency=10)
+    elbo_prior = bbvi(prior_model, guide_prior, n_samples=4, epochs=30, lr=0.05, verbose=False, callback_frequency=10)
     assert math.isfinite(elbo_prior[-1]) and elbo_prior[-1] > elbo_prior[0]

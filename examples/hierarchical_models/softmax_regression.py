@@ -61,7 +61,7 @@ with Model() as model:
         logits = Concat("logits", free_logits, torch.zeros(n_observations, 1, dtype=torch.float64), dim=-1)  # (N, K)
         ObservedParameter("y", Categorical(logits=logits), labels.double())
 
-trace = model.sample(n_samples=500, warmup_length=500, n_chains=4, progress_bar=False, seed=0, delta=0.9,
+trace = model.sample(n_samples=200, warmup_length=150, n_chains=2, progress_bar=False, seed=0, delta=0.85,
                      chain_method="vectorized")
 summary = trace.summary()
 print(summary)
@@ -89,7 +89,7 @@ train_probabilities = class_probabilities(raw_features).mean(0)
 accuracy = (train_probabilities.argmax(-1) == labels).double().mean()
 print(f"training accuracy of the posterior mean probabilities: {accuracy.item():.3f}")
 
-grid_1d = torch.linspace(-4.0, 4.0, 120, dtype=torch.float64)
+grid_1d = torch.linspace(-4.0, 4.0, 80, dtype=torch.float64)
 g1, g2 = torch.meshgrid(grid_1d, grid_1d, indexing="xy")
 grid = torch.stack([g1.flatten(), g2.flatten()], dim=-1)  # (G, 2)
 probabilities = class_probabilities(grid)  # (S, G, K)

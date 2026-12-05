@@ -71,7 +71,7 @@ def build_model(zero_sum: bool):
     return model
 
 
-sample_opts = dict(n_samples=600, warmup_length=400, n_chains=4, delta=0.9,
+sample_opts = dict(n_samples=200, warmup_length=150, n_chains=2, delta=0.85,
                    chain_method="vectorized", progress_bar=False, seed=4)
 results = {
     "Unconstrained Normal": build_model(zero_sum=False).sample(**sample_opts),

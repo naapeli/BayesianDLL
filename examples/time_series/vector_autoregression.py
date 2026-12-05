@@ -36,7 +36,7 @@ dtype = torch.float64
 # %%
 # Simulated bivariate VAR(1) series
 # ---------------------------------
-n_steps = 120
+n_steps = 80
 k = 2
 A_true = torch.tensor([[0.65, -0.35], [0.25, 0.55]], dtype=dtype)
 c_true = torch.tensor([0.2, -0.1], dtype=dtype)
@@ -60,8 +60,8 @@ with Model() as model:
     noise_cov = L @ Transpose("L_T", L)
     ObservedParameter("y", VAR(A, noise_cov, intercept=c, init_dist="stationary"), y)
 
-model.find_map(lr=0.03, epochs=250, verbose=False)
-trace = model.sample(400, 400, n_chains=4, init_scale=0.05, delta=0.9, seed=2, chain_method="vectorized", progress_bar=False)
+model.find_map(lr=0.05, epochs=120, verbose=False)
+trace = model.sample(150, 150, n_chains=2, init_scale=0.05, delta=0.85, max_depth=6, seed=2, chain_method="vectorized", progress_bar=False)
 diag = check_diagnostics(trace)
 print(diag)
 print(summary({"A": trace["A"], "c": trace["c"], "tau": trace["tau"]}).to_string())
@@ -72,7 +72,7 @@ print(summary({"A": trace["A"], "c": trace["c"], "tau": trace["tau"]}).to_string
 # Evaluating ``VAR.forecast`` with batched posterior draws propagates parameter
 # uncertainty into the multi-step forecast trajectories.
 n_forecast = 20
-n_draws = 200
+n_draws = 100
 A_draws = trace["A"].flatten(0, 1)[:n_draws]
 c_draws = trace["c"].flatten(0, 1)[:n_draws]
 cov_draws = trace[noise_cov.name].flatten(0, 1)[:n_draws]

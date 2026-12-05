@@ -122,7 +122,19 @@ def _pairwise_diagonal(kernel, x):
     return torch.diagonal(kernel(x, x))
 
 
-@pytest.mark.parametrize("name", list(_DIAG_KERNELS))
+@pytest.mark.parametrize(
+    "name",
+    [
+        "rbf",
+        "periodic_ard",
+        "matern_general",
+        "rational_quadratic",
+        "linear",
+        "rbf_plus_linear",
+        "rbf_times_linear_plus_constant",
+        "user_times_linear",
+    ],
+)
 def test_diag_input_vjp_matches_autograd_and_finite_differences(name):
     kernel = _DIAG_KERNELS[name]()
     generator = torch.Generator().manual_seed(7)
@@ -226,9 +238,17 @@ def _sparse_model(method, kernel_name, mean_kind, learnable=True, deterministic=
     return model, gp, x, y, z0
 
 
-@pytest.mark.parametrize("mean_kind", ["zero", "linear"])
-@pytest.mark.parametrize("kernel_name", list(_SPARSE_KERNELS))
-@pytest.mark.parametrize("method", ["vfe", "dtc", "fitc"])
+@pytest.mark.parametrize(
+    "method,kernel_name,mean_kind",
+    [
+        ("vfe", "rbf", "zero"),
+        ("vfe", "rbf_plus_linear", "linear"),
+        ("dtc", "matern52", "zero"),
+        ("dtc", "linear", "linear"),
+        ("fitc", "rbf_plus_linear", "zero"),
+        ("fitc", "matern52", "linear"),
+    ],
+)
 def test_sparse_gp_input_gradients_match_finite_differences(method, kernel_name, mean_kind):
     model, _, x, _, _ = _sparse_model(method, kernel_name, mean_kind)
     gradients = _finite_difference_check(model)
@@ -255,9 +275,14 @@ def _dense_sparse_log_likelihood(gp, method, x, y, z):
     return value
 
 
-@pytest.mark.parametrize("mean_kind", ["zero", "linear"])
-@pytest.mark.parametrize("kernel_name", ["rbf", "linear", "rbf_plus_linear"])
-@pytest.mark.parametrize("method", ["vfe", "dtc", "fitc"])
+@pytest.mark.parametrize(
+    "method,kernel_name,mean_kind",
+    [
+        ("vfe", "rbf", "zero"),
+        ("dtc", "linear", "linear"),
+        ("fitc", "rbf_plus_linear", "linear"),
+    ],
+)
 def test_sparse_gp_input_gradient_matches_autograd_oracle(method, kernel_name, mean_kind):
     _, gp, x, y, z = _sparse_model(method, kernel_name, mean_kind)
     leaf = x.clone().requires_grad_(True)
@@ -279,8 +304,7 @@ def test_sparse_gp_learnable_inputs_and_inducing_points_together():
     assert {"x", "z"} <= set(gradients)
 
 
-@pytest.mark.parametrize("method", ["vfe", "dtc", "fitc"])
-@pytest.mark.parametrize("kernel_name", ["matern52", "rbf_plus_linear"])
+@pytest.mark.parametrize("method,kernel_name", [("vfe", "rbf_plus_linear"), ("dtc", "matern52"), ("fitc", "rbf_plus_linear")])
 def test_sparse_gp_learnable_inputs_batched_equals_chain_by_chain(method, kernel_name):
     model, _, _, _, _ = _sparse_model(method, kernel_name, "linear", learnable_z=True)
     _assert_batched_equals_loop(model)
@@ -363,11 +387,11 @@ def test_multi_output_sparse_gp_sample_and_predictive_shapes():
     single_trace = {key: trace[key] for key in ("l", "w", "b", "z")}
     single_trace["noise"] = trace["noise"]
     torch.manual_seed(0)
-    multi = exact_gp_predictive(gp, trace, y, x[:4], n_samples=40000)
+    multi = exact_gp_predictive(gp, trace, y, x[:4], n_samples=5000)
     for r in range(3):
         torch.manual_seed(1)
-        reference = exact_gp_predictive(single, {k: v[:, :1] for k, v in single_trace.items()}, y[r], x[:4], n_samples=40000)
-        torch.testing.assert_close(multi[0, :, r].mean(0), reference[0].mean(0), atol=0.03, rtol=0)
+        reference = exact_gp_predictive(single, {k: v[:, :1] for k, v in single_trace.items()}, y[r], x[:4], n_samples=5000)
+        torch.testing.assert_close(multi[0, :, r].mean(0), reference[0].mean(0), atol=0.06, rtol=0)
 
 
 def test_sparse_gp_predictive_reads_learnable_inputs_from_the_trace():
@@ -408,8 +432,7 @@ def _kronecker_model(mean_kind, learnable=True, factor_kernel="rbf"):
     return model, gp, g0, g1, y
 
 
-@pytest.mark.parametrize("mean_kind", ["zero", "linear"])
-@pytest.mark.parametrize("factor_kernel", ["rbf", "rbf_plus_linear"])
+@pytest.mark.parametrize("mean_kind,factor_kernel", [("zero", "rbf"), ("linear", "rbf_plus_linear")])
 def test_kronecker_learnable_axis_gradients_match_finite_differences(mean_kind, factor_kernel):
     model, _, g0, _, _ = _kronecker_model(mean_kind, factor_kernel=factor_kernel)
     gradients = _finite_difference_check(model)

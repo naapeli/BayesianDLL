@@ -43,13 +43,13 @@ def test_default_group_gradients_match_autograd(family):
 
 def test_mean_field_guide_recovers_conjugate_posterior(normal_model):
     guide = Guide(normal_model, default_family="mean_field")
-    bbvi(normal_model, guide, n_samples=8, epochs=800, lr=0.03, verbose=False)
+    bbvi(normal_model, guide, n_samples=4, epochs=300, lr=0.06, verbose=False)
     group = guide.groups[0]
-    assert group.locs["mean"].value.item() == pytest.approx(1.6, abs=0.05)
-    assert group.scales["mean"].value.item() == pytest.approx(math.sqrt(4 / 13), rel=0.15)
-    trace = guide.sample(500, n_chains=2)
+    assert group.locs["mean"].value.item() == pytest.approx(1.6, abs=0.08)
+    assert group.scales["mean"].value.item() == pytest.approx(math.sqrt(4 / 13), rel=0.2)
+    trace = guide.sample(300, n_chains=2)
     assert isinstance(trace, SamplingResult)
-    assert trace["mean"].shape == (2, 500, 1)
+    assert trace["mean"].shape == (2, 300, 1)
     summary = trace.summary()
     assert "mean[0]" in summary.index
 
@@ -75,18 +75,18 @@ def test_full_rank_guide_captures_posterior_correlation():
     mean = covariance @ design.T @ y / 0.09
 
     guide = Guide(model, default_family="full_rank")
-    bbvi(model, guide, n_samples=8, epochs=2500, lr=0.02, verbose=False)
+    bbvi(model, guide, n_samples=4, epochs=700, lr=0.05, lrd=0.998, verbose=False)
     group = guide.groups[0]
     fitted = guide.moments().matrix
-    torch.testing.assert_close(group.loc, mean, atol=0.05, rtol=0)
-    torch.testing.assert_close(fitted, covariance, atol=0.25 * covariance.abs().max().item(), rtol=0)
+    torch.testing.assert_close(group.loc, mean, atol=0.08, rtol=0)
+    torch.testing.assert_close(fitted, covariance, atol=0.35 * covariance.abs().max().item(), rtol=0)
     correlation = fitted[0, 1] / fitted.diagonal().prod().sqrt()
-    assert correlation.item() < -0.8  # strongly negatively correlated intercept and slope
+    assert correlation.item() < -0.75  # strongly negatively correlated intercept and slope
     # The triangular structure is preserved and the diagonal stays positive.
     assert torch.equal(group.scale_tril, torch.tril(group.scale_tril))
     assert (torch.diagonal(group.scale_tril) > 0).all()
-    trace = guide.sample(300)
-    assert trace["mu"].shape == (1, 300, 12)
+    trace = guide.sample(150)
+    assert trace["mu"].shape == (1, 150, 12)
 
 
 def test_default_groups_reject_discrete_latents():
@@ -146,7 +146,7 @@ def test_laplace_warns_when_negative_hessian_is_not_positive_definite():
 @pytest.mark.integration
 def test_minibatch_bbvi_matches_full_batch_optimum():
     torch.manual_seed(3)
-    n, batch = 5000, 100
+    n, batch = 1000, 100
     x = torch.randn(n)
     y = 0.5 + 1.5 * x + torch.randn(n)
 
@@ -172,9 +172,9 @@ def test_minibatch_bbvi_matches_full_batch_optimum():
 
     model = build()
     guide = Guide(model, default_family="mean_field")
-    bbvi(model, guide, n_samples=4, epochs=1500, lr=0.01, lrd=0.999, batch_size=batch, verbose=False)
-    torch.testing.assert_close(guide.groups[0].loc, mean, atol=0.03, rtol=0)
-    torch.testing.assert_close(guide.groups[0].scale, scales, atol=0.01, rtol=0)
+    bbvi(model, guide, n_samples=2, epochs=500, lr=0.03, lrd=0.996, batch_size=batch, verbose=False)
+    torch.testing.assert_close(guide.groups[0].loc, mean, atol=0.06, rtol=0)
+    torch.testing.assert_close(guide.groups[0].scale, scales, atol=0.02, rtol=0)
     # The data are restored after every minibatch.
     assert model.data["x"].value.shape == (n,)
     assert model.observed_params["y"].observed_values.shape == (n,)

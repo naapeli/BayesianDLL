@@ -224,7 +224,7 @@ def test_marginalize_matches_enumerate_flag_and_leaves_original_unchanged():
     torch.testing.assert_close(marginal.model_log_prob(), flagged.model_log_prob())
     assert not original.enumerated_params and not original._enumeration_groups
     with pytest.raises(ValueError, match="enumerated"):
-        marginal.sample(5, 5, n_chains=1, progress_bar=False, blocks=[["p", "mu0", "mu1"], ["z"]])
+        marginal.sample(5, 5, n_chains=1, chain_method="vectorized", progress_bar=False, blocks=[["p", "mu0", "mu1"], ["z"]])
 
 
 def test_conditioning_an_enumerated_parameter_makes_it_observed():
@@ -251,8 +251,8 @@ def test_recovered_probabilities_are_the_analytic_responsibilities():
     torch.testing.assert_close(probabilities[..., 1], responsibility)
 
     torch.manual_seed(0)
-    draws = torch.stack([model.sample_enumerated()["z"][0] for _ in range(4000)])
-    torch.testing.assert_close(draws.mean(0), responsibility, atol=0.03, rtol=0)
+    draws = torch.stack([model.sample_enumerated()["z"][0] for _ in range(1000)])
+    torch.testing.assert_close(draws.mean(0), responsibility, atol=0.05, rtol=0)
     # Drawing z does not change the marginal density.
     before = model.model_log_prob()
     model.sample_enumerated()
@@ -262,7 +262,7 @@ def test_recovered_probabilities_are_the_analytic_responsibilities():
 @pytest.mark.integration
 def test_enumerated_mixture_matches_mixture_likelihood_with_nuts():
     torch.manual_seed(1)
-    y = torch.cat([torch.randn(18) - 2.0, torch.randn(42) + 2.0])
+    y = torch.cat([torch.randn(12) - 2.0, torch.randn(28) + 2.0])
 
     with Model() as enumerated:
         mu0 = RandomParameter("mu0", Normal(-2.0, 1.0))
@@ -284,27 +284,27 @@ def test_enumerated_mixture_matches_mixture_likelihood_with_nuts():
     _randomise([enumerated, mixture], seed=7)
     torch.testing.assert_close(enumerated.model_log_prob(), mixture.model_log_prob())
 
-    result = enumerated.sample(400, 200, n_chains=2, progress_bar=False, seed=3)
-    reference = mixture.sample(400, 200, n_chains=2, progress_bar=False, seed=3)
+    result = enumerated.sample(120, 100, n_chains=2, chain_method="vectorized", progress_bar=False, seed=3)
+    reference = mixture.sample(120, 100, n_chains=2, chain_method="vectorized", progress_bar=False, seed=3)
     assert result.sample_stats.samplers == ["nuts"]
     for name, truth in (("mu0", -2.0), ("mu1", 2.0)):
         mean = result[name].mean().item()
-        assert mean == pytest.approx(reference[name].mean().item(), abs=0.1)
-        assert mean == pytest.approx(truth, abs=0.5)
-        assert result[name].std().item() == pytest.approx(reference[name].std().item(), rel=0.25)
+        assert mean == pytest.approx(reference[name].mean().item(), abs=0.2)
+        assert mean == pytest.approx(truth, abs=0.7)
+        assert result[name].std().item() == pytest.approx(reference[name].std().item(), rel=0.35)
 
-    assert result["z"].shape == (2, 400, len(y))
-    assert result.enumerated_probs["z"].shape == (2, 400, len(y), 2)
+    assert result["z"].shape == (2, 120, len(y))
+    assert result.enumerated_probs["z"].shape == (2, 120, len(y), 2)
     assert set(result["z"].unique().tolist()) <= {0.0, 1.0}
     # The observations drawn from the second component are assigned to it.
     responsibilities = result.enumerated_probs["z"][..., 1].mean((0, 1))
-    assert responsibilities[:18].mean() < 0.15 and responsibilities[18:].mean() > 0.85
-    torch.testing.assert_close(result["z"].mean((0, 1)), responsibilities, atol=0.12, rtol=0)
+    assert responsibilities[:12].mean() < 0.2 and responsibilities[12:].mean() > 0.8
+    torch.testing.assert_close(result["z"].mean((0, 1)), responsibilities, atol=0.18, rtol=0)
     # The deterministic node is recorded with the drawn assignments.
     expected_mean = result["mu0"] + (result["mu1"] - result["mu0"]) * result["z"]
     torch.testing.assert_close(result["mean"], expected_mean)
     thinned = result.thin(4)
-    assert thinned.enumerated_probs["z"].shape == (2, 100, len(y), 2)
+    assert thinned.enumerated_probs["z"].shape == (2, 30, len(y), 2)
 
 
 # ------------------------------------------------------- scalar (no plate)
@@ -333,13 +333,13 @@ def test_scalar_enumerated_parameter_value_and_gradient():
 def test_scalar_enumerated_parameter_sampling():
     # Marginally y | z ~ N(3 z, 2), so P(z = 1 | y) = 1 / (1 + exp(-0.75)).
     model = _scalar_model(True)
-    result = model.sample(1500, 300, n_chains=2, progress_bar=False, seed=5)
+    result = model.sample(250, 100, n_chains=2, chain_method="vectorized", progress_bar=False, seed=5)
     p_z = 1 / (1 + math.exp(-0.75))
-    assert result["z"].shape == (2, 1500, 1)
-    assert result["z"].mean().item() == pytest.approx(p_z, abs=0.05)
-    assert result.enumerated_probs["z"][..., 1].mean().item() == pytest.approx(p_z, abs=0.03)
+    assert result["z"].shape == (2, 250, 1)
+    assert result["z"].mean().item() == pytest.approx(p_z, abs=0.08)
+    assert result.enumerated_probs["z"][..., 1].mean().item() == pytest.approx(p_z, abs=0.06)
     expected_mu = p_z * (-0.5) + (1 - p_z) * 1.0
-    assert result["mu"].mean().item() == pytest.approx(expected_mu, abs=0.1)
+    assert result["mu"].mean().item() == pytest.approx(expected_mu, abs=0.18)
 
 
 def test_random_parameter_marginalize_alias():

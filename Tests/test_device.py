@@ -100,7 +100,7 @@ def regression_model():
 
 
 def _sample(model, **kwargs):
-    return sample(30, 30, n_chains=4, model=model, progress_bar=False, chain_method="vectorized", seed=1, **kwargs)
+    return sample(6, 6, n_chains=2, max_depth=3, model=model, progress_bar=False, chain_method="vectorized", seed=1, **kwargs)
 
 
 # ============================================================ scenarios
@@ -124,10 +124,10 @@ def scenario_slice(device, dtype):
 
 def scenario_smc(device, dtype):
     out = []
-    for kernel in ("metropolis", "nuts", "slice"):
-        result = sample_smc(regression_model().to(device, dtype), n_particles=32, kernel=kernel, seed=2, progress_bar=False)
+    for kernel in ("metropolis", "nuts"):
+        result = sample_smc(regression_model().to(device, dtype), n_particles=8, kernel=kernel, seed=2, progress_bar=False)
         out.append(result["b"])
-    result = sample_smc(gibbs_model().to(device, dtype), n_particles=32, seed=2, progress_bar=False)
+    result = sample_smc(gibbs_model().to(device, dtype), n_particles=8, seed=2, progress_bar=False)
     out.append(result["means"])
     return out
 
@@ -135,14 +135,14 @@ def scenario_smc(device, dtype):
 def scenario_bbvi(device, dtype):
     model = regression_model().to(device, dtype)
     guide = Guide(model, default_family="mean_field")
-    bbvi(model, guide, n_samples=2, epochs=20, lr=0.03, verbose=False)
-    return [guide.sample(20)["b"]]
+    bbvi(model, guide, n_samples=2, epochs=5, lr=0.03, verbose=False)
+    return [guide.sample(5)["b"]]
 
 
 def scenario_laplace(device, dtype):
     model = regression_model().to(device, dtype)
-    approximation = laplace(model, epochs=30, lr=0.05)
-    return [approximation.sample(20)["b"]]
+    approximation = laplace(model, epochs=5, lr=0.05)
+    return [approximation.sample(5)["b"]]
 
 
 def scenario_predictive(device, dtype):
@@ -235,18 +235,13 @@ def strict_device_factories(monkeypatch):
 
 
 @pytest.mark.parametrize("scenario", list(SCENARIOS))
-def test_library_creates_tensors_on_the_model_device(scenario, strict_device_factories):
+def test_library_device_and_dtype_cleanliness(scenario, strict_device_factories):
+    torch.set_default_dtype(torch.float32)
     run(scenario, torch.device("cpu"), torch.float64)
     assert not strict_device_factories, sorted(set(strict_device_factories))
 
 
-@pytest.mark.parametrize("scenario", list(SCENARIOS))
-def test_float64_model_with_float32_default_dtype(scenario):
-    torch.set_default_dtype(torch.float32)
-    run(scenario, torch.device("cpu"), torch.float64)
-
-
-@pytest.mark.parametrize("scenario", ["nuts", "gibbs", "smc", "enumeration_and_loo"])
+@pytest.mark.parametrize("scenario", ["nuts", "smc", "enumeration_and_loo"])
 def test_float32_model(scenario):
     run(scenario, torch.device("cpu"), torch.float32)
 

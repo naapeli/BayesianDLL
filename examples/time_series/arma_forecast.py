@@ -27,7 +27,7 @@ from BayesianDLL.TimeSeries import SARIMAX
 
 torch.manual_seed(0)
 truth = dict(ar=0.7, ma=0.4, sigma=1.0)
-y = SARIMAX(torch.tensor([truth["ar"]]), torch.tensor([truth["ma"]]), truth["sigma"], n_steps=50).sample(1)[0]
+y = SARIMAX(torch.tensor([truth["ar"]]), torch.tensor([truth["ma"]]), truth["sigma"], n_steps=40).sample(1)[0]
 
 with Model() as model:
     r = RandomParameter("r", Uniform(-1, 1), shape=1)
@@ -39,15 +39,15 @@ with Model() as model:
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore")
-    result = sample(80, 80, n_chains=4, model=model, progress_bar=False, seed=1, chain_method="vectorized")
+    result = sample(60, 60, n_chains=2, max_depth=6, model=model, progress_bar=False, seed=1, chain_method="vectorized")
 
 draws = {"phi": result["r"].reshape(-1, 1), "theta": -result["q"].reshape(-1, 1)}  # for a single coefficient the map is phi = r, theta = -q
 posterior = SARIMAX(draws["phi"], draws["theta"], result["sigma"].reshape(-1))
 forecast = posterior.forecast(y, 10, n_samples=1)[0]  # (draws, 10)
 
 fig, ax = plt.subplots(figsize=(7, 3.5))
-ax.plot(range(50), y, color="black", label="series")
-future = range(50, 60)
+ax.plot(range(40), y, color="black", label="series")
+future = range(40, 50)
 lo, med, hi = torch.quantile(forecast, torch.tensor([0.05, 0.5, 0.95], dtype=forecast.dtype), dim=0)
 ax.plot(future, med, color="C0", label="forecast median")
 ax.fill_between(future, lo, hi, color="C0", alpha=0.3, label="90% interval")

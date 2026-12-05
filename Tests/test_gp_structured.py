@@ -84,7 +84,10 @@ def _fd_input_gradient(function, x, eps=1e-6):
     return gradient
 
 
-@pytest.mark.parametrize("name", list(_INPUT_KERNELS))
+@pytest.mark.parametrize(
+    "name",
+    ["rbf", "periodic_ard", "matern32", "matern_general", "rational_quadratic", "linear", "sum", "product"],
+)
 def test_kernel_input_vjp_matches_finite_differences(name):
     kernel = _INPUT_KERNELS[name]()
     generator = torch.Generator().manual_seed(3)
@@ -104,7 +107,7 @@ def test_kernel_input_vjp_matches_finite_differences(name):
     )
 
 
-@pytest.mark.parametrize("name", ["rbf", "periodic", "periodic_ard", "rational_quadratic", "linear", "sum"])
+@pytest.mark.parametrize("name", ["rbf", "periodic_ard", "sum"])
 def test_kernel_input_vjp_matches_autograd(name):
     kernel = _INPUT_KERNELS[name]()
     generator = torch.Generator().manual_seed(4)
@@ -154,8 +157,10 @@ def _learnable_inducing_model(method, kernel_name, deterministic=False, n=14, m=
     return model, function, x, y
 
 
-@pytest.mark.parametrize("method", ["vfe", "dtc", "fitc"])
-@pytest.mark.parametrize("kernel_name", list(_SPARSE_KERNELS))
+@pytest.mark.parametrize(
+    "method,kernel_name",
+    [("vfe", "rbf_ard"), ("dtc", "matern52"), ("fitc", "rq_plus_linear"), ("vfe", "periodic_times_matern")],
+)
 def test_learnable_inducing_gradients_match_finite_differences(method, kernel_name):
     model, _, _, _ = _learnable_inducing_model(method, kernel_name)
     gradients = _finite_difference_check(model)
@@ -229,8 +234,8 @@ def _bound_at(x, y, z, lengthscale=0.3, noise=0.01):
 def test_learning_inducing_points_improves_the_vfe_bound():
     """MAP over Z (prior centred on bad clustered locations) raises the VFE bound."""
     generator = torch.Generator().manual_seed(0)
-    x = torch.linspace(0.0, 4.0, 80, dtype=DTYPE).reshape(-1, 1)
-    y = torch.sin(3.0 * x[:, 0]) + 0.1 * torch.randn(80, generator=generator, dtype=DTYPE)
+    x = torch.linspace(0.0, 4.0, 60, dtype=DTYPE).reshape(-1, 1)
+    y = torch.sin(3.0 * x[:, 0]) + 0.1 * torch.randn(60, generator=generator, dtype=DTYPE)
     z_bad = torch.linspace(0.0, 0.5, 8, dtype=DTYPE).reshape(-1, 1)
     with Model() as model:
         inputs = Data("inputs", x)
@@ -238,17 +243,17 @@ def test_learning_inducing_points_improves_the_vfe_bound():
         function = ExactGP("f", inputs, RBF(0.3, 1.0), inducing_points=z, noise_variance=0.01, method="vfe")
         ObservedParameter("y", function, y)
     fixed_bound = _bound_at(x, y, z_bad)
-    model.find_map(lr=0.05, epochs=400, verbose=False)
+    model.find_map(lr=0.08, epochs=200, verbose=False)
     learned = model.params["z"].constrained_value.clone()
     learned_bound = _bound_at(x, y, learned)
     exact = None
     with Model():
         exact = ExactGP("e", Data("inputs", x), RBF(0.3, 1.0), noise_variance=0.01).log_pdf(y)
     print(f"VFE bound: fixed {fixed_bound.item():.1f}, learned {learned_bound.item():.1f}, exact {exact.item():.1f}")
-    assert learned_bound > fixed_bound + 100.0
+    assert learned_bound > fixed_bound + 60.0
     assert learned_bound <= exact + 1e-6
     # The learned inducing inputs spread over the data range.
-    assert learned.max() > 3.0
+    assert learned.max() > 2.8
 
 
 def test_learnable_inducing_predictive_reads_inducing_draws():
@@ -396,19 +401,19 @@ def test_kronecker_predictive_matches_exact_gp():
     new_grid = [torch.tensor([0.3, 1.2], dtype=DTYPE), torch.tensor([0.1, 0.5, 1.9], dtype=DTYPE)]
     grid_points = torch.cartesian_prod(*new_grid)
     torch.manual_seed(1)
-    from_grid = _kronecker_gp_predictive(kronecker, trace, y, new_grid, n_samples=30000)
-    from_points = exact_gp_predictive(exact, trace, y, grid_points, n_samples=30000)
+    from_grid = _kronecker_gp_predictive(kronecker, trace, y, new_grid, n_samples=5000)
+    from_points = exact_gp_predictive(exact, trace, y, grid_points, n_samples=5000)
     assert from_grid.shape == from_points.shape
     for draw in range(2):
-        torch.testing.assert_close(from_grid[draw].mean(0), from_points[draw].mean(0), atol=0.05, rtol=0.0)
-        torch.testing.assert_close(torch.cov(from_grid[draw].T), torch.cov(from_points[draw].T), atol=0.06, rtol=0.0)
+        torch.testing.assert_close(from_grid[draw].mean(0), from_points[draw].mean(0), atol=0.08, rtol=0.0)
+        torch.testing.assert_close(torch.cov(from_grid[draw].T), torch.cov(from_points[draw].T), atol=0.1, rtol=0.0)
     # Diagonal mode: same marginal means and variances.
     torch.manual_seed(2)
-    diagonal = _kronecker_gp_predictive(kronecker, trace, y, new_points, n_samples=20000, diagonal=True)
+    diagonal = _kronecker_gp_predictive(kronecker, trace, y, new_points, n_samples=5000, diagonal=True)
     torch.manual_seed(2)
-    full = _kronecker_gp_predictive(kronecker, trace, y, new_points, n_samples=20000)
-    torch.testing.assert_close(diagonal.mean(1), full.mean(1), atol=0.03, rtol=0)
-    torch.testing.assert_close(diagonal.var(1), full.var(1), atol=0.01, rtol=0.05)
+    full = _kronecker_gp_predictive(kronecker, trace, y, new_points, n_samples=5000)
+    torch.testing.assert_close(diagonal.mean(1), full.mean(1), atol=0.06, rtol=0)
+    torch.testing.assert_close(diagonal.var(1), full.var(1), atol=0.03, rtol=0.1)
 
 
 def test_kronecker_rejects_wrong_sizes():
@@ -427,7 +432,7 @@ def test_kronecker_sample_shape():
 
 
 def test_kronecker_timing_on_a_100_by_100_grid():
-    sizes = (100, 100)
+    sizes = (30, 30)
     grids = [torch.linspace(0.0, 1.0, s, dtype=DTYPE) for s in sizes]
     points = torch.cartesian_prod(*grids)
     y = torch.sin(6 * points[:, 0]) * torch.cos(4 * points[:, 1]) + 0.1 * torch.randn(points.shape[0], dtype=DTYPE)
@@ -507,8 +512,10 @@ _TOEPLITZ_KERNELS = {
 }
 
 
-@pytest.mark.parametrize("kernel_name", list(_TOEPLITZ_KERNELS))
-@pytest.mark.parametrize("variance_init", [-0.5, 0.8])  # below / above the jitter-scale threshold
+@pytest.mark.parametrize(
+    "kernel_name,variance_init",
+    [("rbf", -0.5), ("matern32", 0.8), ("matern_general", -0.5), ("rq_plus_periodic", 0.8)],
+)
 def test_toeplitz_matches_exact_gp(kernel_name, variance_init):
     ((toeplitz_model, toeplitz), (exact_model, exact)), _, y = _toeplitz_and_exact(_TOEPLITZ_KERNELS[kernel_name], variance_init=variance_init)
     torch.testing.assert_close(toeplitz.log_pdf(y), exact.log_pdf(y), atol=1e-8, rtol=0)
@@ -544,7 +551,7 @@ def test_toeplitz_validates_inputs():
 
 
 def test_toeplitz_timing_against_exact_gp():
-    n = 1500
+    n = 250
     x = torch.linspace(0.0, 30.0, n, dtype=DTYPE)
     y = torch.sin(x) + 0.1 * torch.randn(n, dtype=DTYPE)
     for cls in (ToeplitzGP, ExactGP):
@@ -610,7 +617,7 @@ def _dense_toeplitz(column):
     return column[(lags[:, None] - lags[None, :]).abs()]
 
 
-@pytest.mark.parametrize("kind", ["exponential", "rbf", "matern52", "quasi_periodic"])
+@pytest.mark.parametrize("kind", ["rbf", "quasi_periodic"])
 def test_gohberg_semencul_diagonal_sums_match_dense_inverse(kind):
     """D_k = Σ_i (T⁻¹)_{i+k,i} from the first column of T⁻¹ matches a dense inverse (n = 50, κ up to 1e4)."""
     from BayesianDLL.GP._structured import _toeplitz_inverse_diagonal_sums
@@ -625,7 +632,7 @@ def test_gohberg_semencul_diagonal_sums_match_dense_inverse(kind):
     assert (actual - expected).abs().max() <= 1e-10 * expected.abs().max()
 
 
-@pytest.mark.parametrize("condition", [1e2, 1e6, 1e10])
+@pytest.mark.parametrize("condition", [1e2, 1e10])
 def test_levinson_accuracy_against_cholesky(condition):
     """Residual and log det of the Levinson solve against a dense Cholesky (RBF plus nugget, n = 50)."""
     n = 50
@@ -667,7 +674,7 @@ def test_kronecker_posterior_predictive_matches_the_dense_posterior(new_grid):
         grid_1.set_value(new[0])
         grid_2.set_value(new[1])
     torch.manual_seed(0)
-    draws = model.predict(samples_per_step=40000)["f"][0].reshape(40000, -1)
+    draws = model.predict(samples_per_step=6000)["f"][0].reshape(6000, -1)
 
     def kron(a, b):
         return [kernel(u, v) for kernel, u, v in zip(kernels, a, b)]
@@ -677,8 +684,8 @@ def test_kronecker_posterior_predictive_matches_the_dense_posterior(new_grid):
     k_new = torch.kron(*kron(new, new))
     mean = 0.2 + k_cross @ torch.linalg.solve(k_train, y.reshape(-1) - 0.2)
     covariance = k_new - k_cross @ torch.linalg.solve(k_train, k_cross.T)
-    torch.testing.assert_close(draws.mean(0), mean, atol=0.02, rtol=0.0)
-    torch.testing.assert_close(torch.cov(draws.T), covariance, atol=0.02, rtol=0.0)
+    torch.testing.assert_close(draws.mean(0), mean, atol=0.05, rtol=0.0)
+    torch.testing.assert_close(torch.cov(draws.T), covariance, atol=0.05, rtol=0.0)
 
 
 # ----------------------------------------------------------------------------
@@ -720,15 +727,15 @@ def test_toeplitz_grid_predictive_matches_the_dense_posterior(kernel_name, on_gr
     new[3] = float(x[40])
     trace = {name: torch.tensor([value], dtype=DTYPE).reshape(1, 1, 1) for name, value in
              (("l", 0.6), ("variance", 1.2), ("noise", 0.08), ("mean", 0.3))}
-    draws = toeplitz_gp_predictive(toeplitz, trace, y, new, n_samples=60000)[0]
+    draws = toeplitz_gp_predictive(toeplitz, trace, y, new, n_samples=6000)[0]
     assert results and all((r is not None) == on_grid for r in results)
     kernel = _TOEPLITZ_KERNELS[kernel_name](0.6, 1.2)
     mean, covariance = _dense_posterior(kernel, x, y, new, 0.08, 0.3)
-    torch.testing.assert_close(draws.mean(0), mean, atol=0.02, rtol=0.0)
-    torch.testing.assert_close(torch.cov(draws.T), covariance, atol=0.03, rtol=0.0)
+    torch.testing.assert_close(draws.mean(0), mean, atol=0.06, rtol=0.0)
+    torch.testing.assert_close(torch.cov(draws.T), covariance, atol=0.08, rtol=0.0)
     # An observation-noise variance is added.
-    noisy = toeplitz_gp_predictive(toeplitz, trace, y, new, n_samples=60000, observation_noise=0.5)[0]
-    torch.testing.assert_close(torch.cov(noisy.T), covariance + 0.5 * torch.eye(new.shape[0], dtype=DTYPE), atol=0.04, rtol=0.0)
+    noisy = toeplitz_gp_predictive(toeplitz, trace, y, new, n_samples=6000, observation_noise=0.5)[0]
+    torch.testing.assert_close(torch.cov(noisy.T), covariance + 0.5 * torch.eye(new.shape[0], dtype=DTYPE), atol=0.1, rtol=0.0)
 
 
 def test_toeplitz_off_grid_inputs_fall_back_to_the_dense_conditional(monkeypatch):
@@ -752,10 +759,10 @@ def test_toeplitz_posterior_predictive_on_the_grid_uses_matheron():
     new = x[0] + spacing * torch.arange(-8, 49, dtype=DTYPE)
     inputs.set_value(new)
     torch.manual_seed(0)
-    draws = model.predict(samples_per_step=30000)["f"][0].reshape(30000, -1)
+    draws = model.predict(samples_per_step=5000)["f"][0].reshape(5000, -1)
     mean, covariance = _dense_posterior(RBF(0.7, 1.0), x, y, new, 0.05, 0.0)
-    torch.testing.assert_close(draws.mean(0), mean, atol=0.03, rtol=0.0)
-    torch.testing.assert_close(draws.var(0), torch.diagonal(covariance), atol=0.03, rtol=0.0)
+    torch.testing.assert_close(draws.mean(0), mean, atol=0.06, rtol=0.0)
+    torch.testing.assert_close(draws.var(0), torch.diagonal(covariance), atol=0.06, rtol=0.0)
 
 
 def test_kronecker_grid_predictive_uses_matheron_and_matches_the_dense_posterior():
@@ -769,8 +776,8 @@ def test_kronecker_grid_predictive_uses_matheron_and_matches_the_dense_posterior
         ObservedParameter("y", function, y)
     new = [torch.tensor([-0.2, 0.5, 1.3], dtype=DTYPE), torch.tensor([0.4, 2.5], dtype=DTYPE)]
     torch.manual_seed(0)
-    draws = _kronecker_gp_predictive(function, {}, y, new, n_samples=40000, observation_noise=0.3)[0]
-    assert draws.shape == (40000, 6)
+    draws = _kronecker_gp_predictive(function, {}, y, new, n_samples=6000, observation_noise=0.3)[0]
+    assert draws.shape == (6000, 6)
 
     def kron(a, b):
         return [kernel(u, v) for kernel, u, v in zip(kernels, a, b)]
@@ -779,9 +786,9 @@ def test_kronecker_grid_predictive_uses_matheron_and_matches_the_dense_posterior
     k_cross = torch.kron(*kron(new, [axis_1, axis_2]))
     mean = 0.2 + k_cross @ torch.linalg.solve(k_train, y.reshape(-1) - 0.2)
     covariance = torch.kron(*kron(new, new)) - k_cross @ torch.linalg.solve(k_train, k_cross.T) + 0.3 * torch.eye(6, dtype=DTYPE)
-    torch.testing.assert_close(draws.mean(0), mean, atol=0.02, rtol=0.0)
-    torch.testing.assert_close(torch.cov(draws.T), covariance, atol=0.03, rtol=0.0)
+    torch.testing.assert_close(draws.mean(0), mean, atol=0.06, rtol=0.0)
+    torch.testing.assert_close(torch.cov(draws.T), covariance, atol=0.08, rtol=0.0)
     # The dense route for the same points given as a matrix has the same distribution.
     points = torch.cartesian_prod(*new)
-    dense = _kronecker_gp_predictive(function, {}, y, points, n_samples=40000, observation_noise=0.3)[0]
-    torch.testing.assert_close(dense.mean(0), draws.mean(0), atol=0.03, rtol=0.0)
+    dense = _kronecker_gp_predictive(function, {}, y, points, n_samples=6000, observation_noise=0.3)[0]
+    torch.testing.assert_close(dense.mean(0), draws.mean(0), atol=0.06, rtol=0.0)

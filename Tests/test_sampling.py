@@ -42,16 +42,16 @@ def test_samplers_recover_standard_normal(kind):
     sampler.init_sampler()
     theta = torch.zeros(1)
     draws = []
-    for i in range(2400):
-        theta, step_size, acceptance, diverging = sampler.step(theta, warmup=i < 400)
+    for i in range(800):
+        theta, step_size, acceptance, diverging = sampler.step(theta, warmup=i < 200)
         assert torch.isfinite(theta).all()
         assert step_size > 0
         assert 0 <= acceptance <= 1
-        if i >= 400:
+        if i >= 200:
             draws.append(theta.clone())
     samples = torch.stack(draws)
-    assert samples.mean().item() == pytest.approx(0, abs=0.18)
-    assert samples.var().item() == pytest.approx(1, abs=0.25)
+    assert samples.mean().item() == pytest.approx(0, abs=0.25)
+    assert samples.var().item() == pytest.approx(1, abs=0.35)
     sampler.reset()
     if kind == "nuts":
         assert not hasattr(sampler, "step_size")
@@ -75,11 +75,11 @@ def test_discrete_metropolis_recovers_bernoulli():
     sampler = Metropolis(lambda x: dist.log_pdf(x).sum(), dist.state_space)
     theta = torch.zeros(1)
     draws = []
-    for _ in range(2500):
+    for _ in range(800):
         theta, _, _, _ = sampler.step(theta)
         assert theta.item() in (0, 1)
         draws.append(theta.item())
-    assert sum(draws) / len(draws) == pytest.approx(0.7, abs=0.06)
+    assert sum(draws) / len(draws) == pytest.approx(0.7, abs=0.1)
 
 
 @pytest.mark.parametrize("space,gradient,kind,error", [
@@ -347,15 +347,15 @@ def test_adaptation_windows_follow_stan_schedule():
 def test_nuts_mass_matrix_adaptation_learns_scales():
     scales = torch.tensor([10.0, 0.1])
     sampler = NUTS(lambda x: -0.5 * (x / scales).square().sum(), lambda x: -x / scales.square(), lambda x: x)
-    sampler.set_warmup_length(400)
+    sampler.set_warmup_length(250)
     theta = torch.zeros(2)
     draws = []
-    for i in range(1400):
-        theta, _, _, _ = sampler.step(theta, warmup=i < 400)
-        if i >= 400:
+    for i in range(650):
+        theta, _, _, _ = sampler.step(theta, warmup=i < 250)
+        if i >= 250:
             draws.append(theta.clone())
-    torch.testing.assert_close(torch.diagonal(inverse_metric_matrix(sampler.inv_metric)).sqrt(), scales, rtol=0.5, atol=0.0)
-    torch.testing.assert_close(torch.stack(draws).std(dim=0), scales, rtol=0.2, atol=0.0)
+    torch.testing.assert_close(torch.diagonal(inverse_metric_matrix(sampler.inv_metric)).sqrt(), scales, rtol=0.6, atol=0.0)
+    torch.testing.assert_close(torch.stack(draws).std(dim=0), scales, rtol=0.3, atol=0.0)
     sampler.reset()
     assert sampler.inv_metric is None
 

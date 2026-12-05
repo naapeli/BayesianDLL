@@ -34,7 +34,7 @@ def true_function(x):
     return torch.sin(0.8 * x) + 1.5 * torch.exp(-0.5 * ((x - 7.0) / 0.35) ** 2)
 
 
-n, m = 300, 8
+n, m = 200, 8
 x = torch.sort(torch.rand(n, dtype=torch.float64) * 10.0).values
 y = true_function(x) + 0.15 * torch.randn(n, dtype=torch.float64)
 z_start = torch.linspace(0.0, 1.5, m, dtype=torch.float64).reshape(m, 1)
@@ -66,13 +66,13 @@ def build(inducing):
 
 start = time.perf_counter()
 fixed_model, fixed_f = build(z_start)
-fixed_model.find_map(lr=0.05, epochs=400, verbose=False)
+fixed_model.find_map(lr=0.06, epochs=200, verbose=False)
 fixed_bound = fixed_f.log_pdf(y).item()
 
 learned_model, learned_f = build(None)
 steps, bounds, paths = [0], [learned_f.log_pdf(y).item()], [z_start.reshape(-1).clone()]
-for chunk in range(16):
-    learned_model.find_map(lr=0.05, epochs=25, verbose=False)
+for chunk in range(8):
+    learned_model.find_map(lr=0.06, epochs=25, verbose=False)
     steps.append(25 * (chunk + 1))
     bounds.append(learned_f.log_pdf(y).item())
     paths.append(learned_model.params["z"].constrained_value.reshape(-1).clone())
@@ -102,7 +102,7 @@ for ax, model, f, z, title in [
     (axes[1], learned_model, learned_f, z_learned, f"Learned Z (bound {bounds[-1]:.0f})"),
 ]:
     model.data["inputs"].set_value(grid)
-    draws = model.predict(samples_per_step=300)["f"].squeeze(0)
+    draws = model.predict(samples_per_step=120)["f"].squeeze(0)
     lower, median, upper = torch.quantile(draws, torch.tensor([0.05, 0.5, 0.95], dtype=draws.dtype), dim=0)
     ax.axvspan(6.3, 7.7, color="0.9", zorder=0, label="bump")
     ax.scatter(x, y, s=4, color="0.65", label="observations")
@@ -146,7 +146,7 @@ plt.show()
 
 final_model, final_f = build(z_learned)
 start = time.perf_counter()
-trace = final_model.sample(300, 300, n_chains=2, max_depth=5, seed=3, progress_bar=False)
+trace = final_model.sample(120, 120, n_chains=2, max_depth=5, seed=3, chain_method="vectorized", progress_bar=False)
 elapsed = time.perf_counter() - start
 summary = trace.summary(include_deterministic=True)
 print(summary)

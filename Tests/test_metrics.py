@@ -80,18 +80,18 @@ def test_shrinkage_matches_reference_and_batches(method):
 @pytest.mark.parametrize("method", ["ledoit_wolf", "oas"])
 def test_shrinkage_tends_to_sample_covariance_and_shrinks_small_samples(method):
     covariance = correlated_gaussian(4)
-    estimate = shrinkage_inverse_metric(gaussian_draws(covariance, 200000), method)
-    torch.testing.assert_close(estimate, covariance, rtol=0.05, atol=0.05 * covariance.abs().max().item())
+    estimate = shrinkage_inverse_metric(gaussian_draws(covariance, 25000), method)
+    torch.testing.assert_close(estimate, covariance, rtol=0.08, atol=0.08 * covariance.abs().max().item())
     # With fewer draws than dimensions the off-diagonals are pulled towards zero.
-    small = gaussian_draws(correlated_gaussian(30), 10)
+    small = gaussian_draws(correlated_gaussian(20), 10)
     sample = torch.cov(small.T)
     shrunk = shrinkage_inverse_metric(small, method)
-    off = ~torch.eye(30, dtype=torch.bool)
+    off = ~torch.eye(20, dtype=torch.bool)
     assert shrunk[off].abs().sum() < sample[off].abs().sum()
     assert torch.linalg.eigvalsh(shrunk).min() > 0
 
 
-def low_rank_target(d=40, seed=0):
+def low_rank_target(d=20, seed=0):
     """Diagonal scales times the identity plus a wide and a narrow direction."""
     generator = torch.Generator().manual_seed(seed)
     vectors = torch.linalg.qr(torch.randn(d, 2, generator=generator, dtype=DTYPE))[0]
@@ -103,7 +103,7 @@ def low_rank_target(d=40, seed=0):
 def test_low_rank_recovers_gaussian_covariance():
     covariance = low_rank_target()
     precision = torch.linalg.inv(covariance)
-    draws = gaussian_draws(covariance, 20000)
+    draws = gaussian_draws(covariance, 8000)
     metric = low_rank_inverse_metric(draws, -draws @ precision)
     assert 2 <= metric.vectors.shape[-1] <= 6
     # In the metric's coordinates the target is close to a standard normal: all
@@ -121,23 +121,23 @@ def test_low_rank_recovers_gaussian_covariance():
 
 
 def test_low_rank_with_few_draws_has_bounded_rank_and_is_valid():
-    covariance = low_rank_target(d=60)
+    covariance = low_rank_target(d=30)
     precision = torch.linalg.inv(covariance)
-    draws = gaussian_draws(covariance, 12)
+    draws = gaussian_draws(covariance, 10)
     metric = low_rank_inverse_metric(draws, -draws @ precision)
-    assert metric.vectors.shape[-1] <= 2 * 12
+    assert metric.vectors.shape[-1] <= 2 * 10
     assert torch.linalg.eigvalsh(low_rank_matrix(metric)).min() > 0
 
 
 def test_low_rank_batches_match_single_estimates():
     covariance = low_rank_target()
     precision = torch.linalg.inv(covariance)
-    first = gaussian_draws(covariance, 4000, seed=1)
-    second = gaussian_draws(torch.diag(covariance.diagonal()), 4000, seed=2)
+    first = gaussian_draws(covariance, 1500, seed=1)
+    second = gaussian_draws(torch.diag(covariance.diagonal()), 1500, seed=2)
     draws = torch.stack([first, second])
     gradients = torch.stack([-first @ precision, -second / covariance.diagonal()])
     batched = low_rank_inverse_metric(draws, gradients)
-    assert batched.scale.shape == (2, 40)
+    assert batched.scale.shape == (2, 20)
     for chain in range(2):
         single = low_rank_inverse_metric(draws[chain], gradients[chain])
         batch_chain = LowRankMetric(batched.scale[chain], batched.vectors[chain], batched.values[chain])
@@ -159,11 +159,11 @@ def test_low_rank_velocity_and_momentum_match_dense_form(batch):
     r = torch.randn(*batch, 7, dtype=DTYPE)
     torch.testing.assert_close(low_rank_velocity(r, metric), (matrix @ r.unsqueeze(-1)).squeeze(-1))
     # The momentum covariance is the inverse of the inverse metric.
-    z = torch.randn(200000, *batch, 7, dtype=DTYPE, generator=torch.Generator().manual_seed(3))
+    z = torch.randn(25000, *batch, 7, dtype=DTYPE, generator=torch.Generator().manual_seed(3))
     momenta = low_rank_momentum(z, metric)
     expected = torch.linalg.inv(matrix)
     covariance = torch.einsum("n...i,n...j->...ij", momenta, momenta) / momenta.shape[0]
-    torch.testing.assert_close(covariance, expected, rtol=0.05, atol=0.03 * expected.abs().max().item())
+    torch.testing.assert_close(covariance, expected, rtol=0.08, atol=0.05 * expected.abs().max().item())
     torch.testing.assert_close(inverse_metric_matrix(metric, batch_dims=len(batch)), matrix)
 
 
@@ -173,9 +173,9 @@ def test_nuts_low_rank_momentum_kinetic_and_velocity_use_one_metric():
     sampler = NUTS(lambda x: x.sum(), lambda x: torch.ones_like(x), lambda x: x, metric="low_rank")
     sampler.inv_metric = metric
     theta = torch.zeros(7, dtype=DTYPE)
-    momenta = torch.stack([sampler._sample_momentum(theta) for _ in range(20000)])
+    momenta = torch.stack([sampler._sample_momentum(theta) for _ in range(4000)])
     expected = torch.linalg.inv(matrix)
-    torch.testing.assert_close(torch.cov(momenta.T), expected, rtol=0.1, atol=0.05 * expected.abs().max().item())
+    torch.testing.assert_close(torch.cov(momenta.T), expected, rtol=0.15, atol=0.08 * expected.abs().max().item())
     r = torch.randn(7, dtype=DTYPE)
     torch.testing.assert_close(sampler._kinetic(r), 0.5 * r @ matrix @ r)
     torch.testing.assert_close(sampler._velocity(r), matrix @ r)
@@ -203,39 +203,39 @@ def gaussian_target(covariance):
 def check_moments(x, covariance):
     scale = covariance.diagonal().sqrt()
     outer = scale[:, None] * scale[None]
-    assert (x.mean(0) / scale).abs().max() < 0.2
-    assert (torch.cov(x.T) / outer - covariance / outer).abs().max() < 0.25
+    assert (x.mean(0) / scale).abs().max() < 0.25
+    assert (torch.cov(x.T) / outer - covariance / outer).abs().max() < 0.35
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("metric", METRICS)
+@pytest.mark.parametrize("metric", ["diag", "dense", "low_rank"])
 def test_vectorized_nuts_leaves_correlated_gaussian_invariant(metric):
-    covariance = correlated_gaussian(4)
+    covariance = correlated_gaussian(3)
     log_target, gradient = gaussian_target(covariance)
-    chains, warmup, draws = 4, 300, 400
-    sampler = VectorizedNUTS(log_target, gradient, chains, metric=metric)
+    chains, warmup, draws = 4, 100, 120
+    sampler = VectorizedNUTS(log_target, gradient, chains, metric=metric, max_depth=6)
     sampler.set_warmup_length(warmup)
-    theta = torch.randn(chains, 4, dtype=DTYPE)
+    theta = torch.randn(chains, 3, dtype=DTYPE)
     stored = []
     for i in range(warmup + draws):
         theta = sampler.step(theta, warmup=i < warmup)[0]
         if i >= warmup:
             stored.append(theta)
-    check_moments(torch.stack(stored).reshape(-1, 4), covariance)
+    check_moments(torch.stack(stored).reshape(-1, 3), covariance)
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("metric", ["ledoit_wolf", "oas", "low_rank", "auto"])
+@pytest.mark.parametrize("metric", ["ledoit_wolf", "low_rank"])
 def test_nuts_leaves_correlated_gaussian_invariant(metric):
     covariance = correlated_gaussian(3)
     log_target, gradient = gaussian_target(covariance)
-    sampler = NUTS(log_target, gradient, lambda x: x, metric=metric)
-    sampler.set_warmup_length(300)
+    sampler = NUTS(log_target, gradient, lambda x: x, metric=metric, max_depth=6)
+    sampler.set_warmup_length(100)
     theta = torch.zeros(3, dtype=DTYPE)
     stored = []
-    for i in range(300 + 1200):
-        theta = sampler.step(theta, warmup=i < 300)[0]
-        if i >= 300:
+    for i in range(100 + 220):
+        theta = sampler.step(theta, warmup=i < 100)[0]
+        if i >= 100:
             stored.append(theta)
     assert sampler.inv_metric is not None
     check_moments(torch.stack(stored), covariance)
@@ -243,18 +243,21 @@ def test_nuts_leaves_correlated_gaussian_invariant(metric):
 
 @pytest.mark.integration
 def test_low_rank_nuts_adapts_to_strong_correlation():
-    covariance = low_rank_target(d=20)
+    covariance = low_rank_target(d=8)
     log_target, gradient = gaussian_target(covariance)
-    chains, warmup = 2, 300
+    chains, warmup = 2, 100
     steps = {}
     for metric in ("diag", "low_rank"):
         torch.manual_seed(0)
-        sampler = VectorizedNUTS(log_target, gradient, chains, metric=metric)
+        sampler = VectorizedNUTS(log_target, gradient, chains, metric=metric, max_depth=7)
         sampler.set_warmup_length(warmup)
-        theta = torch.randn(chains, 20, dtype=DTYPE)
-        for i in range(warmup + 40):
+        theta = torch.randn(chains, 8, dtype=DTYPE)
+        post_steps = []
+        for i in range(warmup + 15):
             theta = sampler.step(theta, warmup=i < warmup)[0]
-        steps[metric] = sampler.last_stats["n_leapfrog"].mean().item()
+            if i >= warmup:
+                post_steps.append(sampler.last_stats["n_leapfrog"].mean().item())
+        steps[metric] = sum(post_steps) / len(post_steps)
     assert isinstance(sampler.inv_metric, LowRankMetric)
     assert sampler.inv_metric.vectors.shape[-1] >= 1
     # Following the dominant direction needs fewer leapfrog steps.

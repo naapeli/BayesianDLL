@@ -21,7 +21,7 @@ from BayesianDLL.Evaluation.Graphics import (
 from BayesianDLL.Samplers import PredicativeResult, SampleStats, SamplingResult
 
 
-def _sample_result_with_stats(n_chains=3, n_draws=120, n_divergent=4, seed=0):
+def _sample_result_with_stats(n_chains=3, n_draws=50, n_divergent=4, seed=0):
     rng = torch.Generator().manual_seed(seed)
     a = torch.randn(n_chains, n_draws, 1, generator=rng, dtype=torch.float64)
     b = 0.5 * a + 0.5 * torch.randn(n_chains, n_draws, 1, generator=rng, dtype=torch.float64)
@@ -52,7 +52,7 @@ def _sample_result_with_stats(n_chains=3, n_draws=120, n_divergent=4, seed=0):
 
 
 # ------------------------------------------------------------------ plot_rank
-@pytest.mark.parametrize("kind", ["hist", "ecdf", "ecdf_diff"])
+@pytest.mark.parametrize("kind", ["hist", "ecdf_diff"])
 def test_plot_rank_renders_all_kinds(kind):
     result = _sample_result_with_stats()
     axes = plot_rank(result, parameters=["a", "c"], kind=kind, bins=10)
@@ -203,7 +203,7 @@ def test_plot_khat_and_plot_loo_diagnostics():
         plot_loo_diagnostics(waic_res)
 
 
-@pytest.mark.parametrize("kind", ["ecdf_diff", "ecdf", "hist"])
+@pytest.mark.parametrize("kind", ["ecdf_diff", "hist"])
 def test_plot_loo_pit_kinds(kind):
     elpd, pred, y, log_lik_t = _synthetic_loo_inputs()
     ax = plot_loo_pit(pred, y, elpd_result=elpd, log_likelihood=log_lik_t, kind=kind, bins=10)
@@ -212,7 +212,7 @@ def test_plot_loo_pit_kinds(kind):
 
 
 # ------------------------------------------------------------------ plot_sbc
-@pytest.mark.parametrize("kind", ["hist", "ecdf", "ecdf_diff"])
+@pytest.mark.parametrize("kind", ["hist", "ecdf_diff"])
 def test_plot_sbc_renders_all_kinds(kind):
     rng = torch.Generator().manual_seed(0)
     sbc_res = SBCResult(

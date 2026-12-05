@@ -79,7 +79,7 @@ with Model() as model:
         mean = alpha[group_data] + x_data * beta
         ObservedParameter("y", Normal(mean, sigma), y)
 
-trace = model.sample(n_samples=500, warmup_length=500, n_chains=4, progress_bar=False, seed=0, delta=0.9,
+trace = model.sample(n_samples=200, warmup_length=150, n_chains=2, progress_bar=False, seed=0, delta=0.85,
                      chain_method="vectorized")
 summary = trace.summary()
 print(summary)

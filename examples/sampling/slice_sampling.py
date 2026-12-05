@@ -32,7 +32,7 @@ from BayesianDLL.Distributions import Beta, Exponential, Gamma, HalfNormal, Norm
 
 torch.manual_seed(0)
 torch.set_default_dtype(torch.float64)
-options = {"n_chains": 4, "chain_method": "vectorized", "progress_bar": False}
+options = {"n_chains": 2, "chain_method": "vectorized", "progress_bar": False}
 
 
 # %%
@@ -49,8 +49,8 @@ def rate_model(sampler):
     return model
 
 
-slice_rate = sample(1000, 500, model=rate_model("slice"), seed=0, **options)
-nuts_rate = sample(1000, 500, model=rate_model("nuts"), seed=0, delta=0.85, **options)
+slice_rate = sample(350, 200, model=rate_model("slice"), seed=0, **options)
+nuts_rate = sample(350, 200, model=rate_model("nuts"), seed=0, delta=0.85, **options)
 shape, rate = 2.0 + len(waits), 1.0 + waits.sum().item()
 print(f"posterior mean of the rate: slice {slice_rate['rate'].mean():.3f}, NUTS {nuts_rate['rate'].mean():.3f}, "
       f"exact {shape / rate:.3f}")
@@ -63,7 +63,7 @@ print(f"slice sampler: adapted width {stats['step_size'].mean():.2f}, "
 # ----------------------
 with Model() as beta_model:
     RandomParameter("p", Beta(2.0, 5.0), sampler="slice")
-beta_draws = sample(1000, 500, model=beta_model, seed=1, **options)
+beta_draws = sample(350, 200, model=beta_model, seed=1, **options)
 
 # %%
 # NUTS and slice in one model
@@ -75,7 +75,7 @@ with Model() as normal_model:
     sigma = RandomParameter("sigma", HalfNormal(2.0), sampler="slice")
     with plate("data", len(data)):
         ObservedParameter("data", Normal(mu, sigma), data)
-mixed = sample(1000, 500, model=normal_model, seed=2, **options)
+mixed = sample(350, 200, model=normal_model, seed=2, **options)
 print("sampler per block:", list(zip(mixed.sample_stats.params, mixed.sample_stats.samplers)))
 print(f"divergent transitions: {sum(mixed.divergences)}")
 
