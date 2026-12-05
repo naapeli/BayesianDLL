@@ -1,20 +1,20 @@
-from ._MAP import find_MAP, MAPResult
+from ._MAP import find_map, MAPResult
 from ._ELBO import elbo
-from ._Variational import BBVI
+from ._Variational import bbvi
 from ._guide import BaseGuide, Guide
 from ._groups import Group
 from ._moments import GuideMoments
-from ._laplace import laplace_approximation, LaplaceApproximation
+from ._laplace import laplace, LaplaceApproximation
 
 __all__ = [
-    "find_MAP",
+    "find_map",
     "MAPResult",
     "elbo",
-    "BBVI",
+    "bbvi",
     "BaseGuide",
     "Guide",
     "Group",
     "GuideMoments",
-    "laplace_approximation",
+    "laplace",
     "LaplaceApproximation",
 ]

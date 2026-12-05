@@ -227,7 +227,7 @@ def test_map_result_and_predict():
         line = Linear("line", x_data, coefficients=slope, intercept=intercept)
         ObservedParameter("y", Normal(line, 0.1), 2.0 * x_val + 1.0)
 
-    res = model.find_MAP(lr=0.05, epochs=150, verbose=False)
+    res = model.find_map(lr=0.05, epochs=150, verbose=False)
     assert isinstance(res, MAPResult)
     assert "slope" in res.mode()
     assert "intercept" in res.mode()

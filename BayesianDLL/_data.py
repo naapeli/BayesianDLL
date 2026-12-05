@@ -1,9 +1,117 @@
+from numbers import Number
+
 import torch
 
 from ._active_model._active_model import get_active_model
 
 
-class Data:
+def _next_auto_name(prefix):
+    """Generate a unique internal node name in the active model or guide."""
+    model = get_active_model()
+    if model is None:
+        raise RuntimeError("One should select an active model before using operators on model nodes.")
+    counter = getattr(model, "_auto_op_counter", 0)
+    while True:
+        name = f"_{prefix}_{counter}"
+        counter += 1
+        if name not in model.graph:
+            model._auto_op_counter = counter
+            return name
+
+
+def _is_operand(other):
+    if isinstance(other, torch.Tensor):
+        return True
+    if isinstance(other, Number) and not isinstance(other, bool):
+        return True
+    return isinstance(other, _OperatorMixin)
+
+
+class _OperatorMixin:
+    """Operator overloading creating differentiable deterministic nodes in the active model."""
+
+    @staticmethod
+    def _blocks():
+        from .Deterministic import _blocks
+        return _blocks
+
+    def __add__(self, other):
+        if not _is_operand(other):
+            return NotImplemented
+        return self._blocks().Add(_next_auto_name("add"), self, other)
+
+    def __radd__(self, other):
+        if not _is_operand(other):
+            return NotImplemented
+        return self._blocks().Add(_next_auto_name("add"), other, self)
+
+    def __sub__(self, other):
+        if not _is_operand(other):
+            return NotImplemented
+        return self._blocks().Subtract(_next_auto_name("sub"), self, other)
+
+    def __rsub__(self, other):
+        if not _is_operand(other):
+            return NotImplemented
+        return self._blocks().Subtract(_next_auto_name("sub"), other, self)
+
+    def __neg__(self):
+        return self._blocks().Multiply(_next_auto_name("neg"), -1, self)
+
+    def __pos__(self):
+        return self
+
+    def __mul__(self, other):
+        if not _is_operand(other):
+            return NotImplemented
+        return self._blocks().Multiply(_next_auto_name("mul"), self, other)
+
+    def __rmul__(self, other):
+        if not _is_operand(other):
+            return NotImplemented
+        return self._blocks().Multiply(_next_auto_name("mul"), other, self)
+
+    def __truediv__(self, other):
+        if not _is_operand(other):
+            return NotImplemented
+        return self._blocks().Divide(_next_auto_name("div"), self, other)
+
+    def __rtruediv__(self, other):
+        if not _is_operand(other):
+            return NotImplemented
+        return self._blocks().Divide(_next_auto_name("div"), other, self)
+
+    def __matmul__(self, other):
+        if not _is_operand(other):
+            return NotImplemented
+        return self._blocks().MatMul(_next_auto_name("matmul"), self, other)
+
+    def __rmatmul__(self, other):
+        if not _is_operand(other):
+            return NotImplemented
+        return self._blocks().MatMul(_next_auto_name("matmul"), other, self)
+
+    def __pow__(self, other):
+        if not _is_operand(other):
+            return NotImplemented
+        return self._blocks().Power(_next_auto_name("pow"), self, other)
+
+    def __rpow__(self, other):
+        if not _is_operand(other):
+            return NotImplemented
+        return self._blocks().Power(_next_auto_name("pow"), other, self)
+
+    def __getitem__(self, key):
+        use_subscript = (
+            isinstance(key, (tuple, slice))
+            or key is Ellipsis
+            or key is None
+            or (isinstance(key, torch.Tensor) and key.dtype == torch.bool)
+        )
+        return self._blocks().Index(_next_auto_name("index"), self, key, _subscript=use_subscript)
+
+
+class Data(_OperatorMixin):
     """Named, mutable model input that is held fixed during inference.
 
     Create inside a ``Model`` context and pass it directly to a distribution,

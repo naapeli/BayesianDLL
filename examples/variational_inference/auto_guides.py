@@ -3,7 +3,7 @@ Mean-Field vs Full-Rank Automatic Guides
 ========================================
 
 A straight-line regression ``y ~ N(a + b x, sigma)`` is fitted with
-black-box variational inference (``BBVI``) using two guides that are built
+black-box variational inference (``bbvi``) using two guides that are built
 automatically from the model:
 
 * ``Guide(model, default_family="mean_field")``: an independent Normal for
@@ -28,9 +28,8 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Linear
 from BayesianDLL.Distributions import HalfNormal, Normal
-from BayesianDLL.Variational import BBVI
+from BayesianDLL.Variational import bbvi
 
 
 torch.manual_seed(1)
@@ -45,7 +44,7 @@ with Model() as model:
     sigma = RandomParameter("sigma", HalfNormal(1.0))
     x_data = Data("x", x)
     with plate("observations", x_data):
-        line = Linear("line", x_data, coefficients=slope, intercept=intercept)
+        line = intercept + slope * x_data
         ObservedParameter("y", Normal(line, sigma), y)
 
 # %%
@@ -60,7 +59,7 @@ guides = {"mean-field": Guide(model, default_family="mean_field"), "full-rank": 
 histories = {}
 posteriors = {}
 for label, guide in guides.items():
-    histories[label] = BBVI(model, guide, n_samples=4, epochs=1500, lr=0.03, lrd=0.999, verbose=False)
+    histories[label] = bbvi(model, guide, n_samples=4, epochs=1500, lr=0.03, lrd=0.999, verbose=False)
     posteriors[label] = guide.sample(2000)
     print(f"{label:>22}: final ELBO estimate {sum(histories[label][-100:]) / 100:.2f}")
 

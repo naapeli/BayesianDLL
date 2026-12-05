@@ -97,7 +97,7 @@ unobserved = grid > x[15]
 results = {}
 for kind in ("ICM", "LMC"):
     model, f = build(kind)
-    map_result = model.find_MAP(lr=0.05, epochs=500, verbose=False)
+    map_result = model.find_map(lr=0.05, epochs=500, verbose=False)
     log_density = f.log_pdf(y).item()
     # Output 2 at new inputs ``(x, 2)``: the coregionalisation transfers what is
     # learned about the shared signals from outputs 0 and 1.

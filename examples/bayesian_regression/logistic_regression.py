@@ -10,7 +10,7 @@ The covariate is standardised, ``z = (x - mean) / sd``, before it enters the
 model. On this scale a ``Normal(0, 2.5)`` prior is weakly informative for both
 coefficients, and the intercept and slope are close to uncorrelated, which
 lets NUTS take large steps. The coefficients on the original scale of ``x``
-are recovered with the deterministic blocks ``Multiply`` and ``Affine``.
+are recovered directly with arithmetic expressions on ``beta`` and ``alpha``.
 
 The figures show the model graph and the fitted probability curve with a 95%
 credible band, the true curve and the binned observed frequencies.
@@ -20,9 +20,8 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Affine, Linear, Multiply
 from BayesianDLL.Distributions import Bernoulli, Normal
-from BayesianDLL.Evaluation import Graphics, summary
+from BayesianDLL.Evaluation import Graphics, check_diagnostics, summary
 
 
 torch.manual_seed(7)
@@ -40,11 +39,11 @@ with Model() as model:
     z = Data("z", (x - x_mean) / x_sd)
     alpha = RandomParameter("alpha", Normal(0.0, 2.5))
     beta = RandomParameter("beta", Normal(0.0, 2.5))
-    logits = Linear("logits", z, coefficients=beta, intercept=alpha)
+    logits = z * beta + alpha
 
     # Coefficients per unit of the original covariate x.
-    b = Multiply("b", beta, 1.0 / x_sd)
-    Affine("a", b, loc=alpha, scale=-x_mean)
+    b = beta / x_sd
+    a = alpha - x_mean * b
 
     with plate("observations", z):
         ObservedParameter("y", Bernoulli(logits=logits), y)
@@ -52,14 +51,15 @@ with Model() as model:
 Graphics.plot_model(model)
 
 result = model.sample(1000, 500, n_chains=4, seed=3, delta=0.85, progress_bar=False)
-print(summary({name: result[name] for name in ("alpha", "beta", "a", "b")}).to_string())
+print(summary({"alpha": result["alpha"], "beta": result["beta"], "a": result[a.name], "b": result[b.name]}).to_string())
 print(f"true values: a = {a_true}, b = {b_true}")
+print(check_diagnostics(result))
 
 # %%
 # Fitted probability curve
 # ------------------------
 x_grid = torch.linspace(x.min(), x.max(), 200, dtype=torch.float64)
-curves = torch.sigmoid(result["a"].reshape(-1, 1) + result["b"].reshape(-1, 1) * x_grid)
+curves = torch.sigmoid(result[a.name].reshape(-1, 1) + result[b.name].reshape(-1, 1) * x_grid)
 
 edges = torch.linspace(x.min(), x.max(), 13, dtype=torch.float64)
 bin_index = torch.bucketize(x, edges[1:-1])

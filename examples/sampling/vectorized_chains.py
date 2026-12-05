@@ -15,8 +15,8 @@ Vectorized Chains
 
 Both return the same kind of result. Here 8 chains sample the eight schools
 model in its non-centred form, ``theta = mu + tau * eta`` with
-``eta ~ Normal(0, 1)``, written with the deterministic blocks ``Affine`` and
-``Index``. The centred form has a funnel between ``tau`` and ``theta`` that
+``eta ~ Normal(0, 1)``, written directly with operator syntax (``+``, ``*``,
+and indexing ``theta[school]``). The centred form has a funnel between ``tau`` and ``theta`` that
 causes divergent transitions; the non-centred form removes it. The figure
 compares the wall times and overlays the posteriors of ``mu`` and ``tau`` from
 the two modes.
@@ -28,7 +28,6 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate, sample
-from BayesianDLL.Deterministic import Affine, Index
 from BayesianDLL.Distributions import HalfNormal, Normal
 from BayesianDLL.Evaluation import gelman_rubin, summary
 
@@ -47,8 +46,8 @@ def eight_schools():
         tau = RandomParameter("tau", HalfNormal(10.0))
         with plate("schools", 8):
             eta = RandomParameter("eta", Normal(0.0, 1.0), shape=())
-        theta = Affine("theta", eta, loc=mu, scale=tau)
-        ObservedParameter("effects", Normal(Index("theta_school", theta, school), std_errors), effects)
+        theta = mu + tau * eta
+        ObservedParameter("effects", Normal(theta[school], std_errors), effects)
     return model
 
 

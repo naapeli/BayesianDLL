@@ -16,11 +16,15 @@ from ._moments import GuideMoments, mc_moments, transform_batch
 
 
 class BaseGuide(ABC):
-    """Interface of every guide that :func:`BBVI` and :func:`elbo` accept."""
+    """Interface of every guide that :func:`bbvi` and :func:`elbo` accept."""
+
+    @abstractmethod
+    def validate(self, model=None):
+        """Check that the guide matches ``model`` (default: the bound model)."""
 
     @abstractmethod
     def variational_parameters(self):
-        """``{key: VariationalParameter}`` optimised by :func:`BBVI`; the keys of the ELBO gradient."""
+        """``{key: VariationalParameter}`` optimised by :func:`bbvi`; the keys of the ELBO gradient."""
 
     @abstractmethod
     def _elbo(self, model, n_samples, scales=None, kl_weight=1.0):
@@ -201,7 +205,7 @@ def _distribution_moments(distribution, shape):
 
 
 class Guide(Model, BaseGuide):
-    """The variational family ``q`` for :func:`BBVI`: independent Gaussian groups and hand-written entries.
+    """The variational family ``q`` for :func:`bbvi`: independent Gaussian groups and hand-written entries.
 
     A guide is bound to the model it approximates::
 
@@ -213,7 +217,7 @@ class Guide(Model, BaseGuide):
             Group(["mu", "beta"], family="full_rank")         # dependent latents share a group
             RandomParameter("sigma", LogNormal(VariationalParameter("sigma_loc", 0.0),
                                                VariationalParameter("sigma_scale", 0.5, transform=LogTransform())))
-        BBVI(model, guide, ...)
+        bbvi(model, guide, ...)
         trace = guide.sample(1000)
 
     The ``with`` block is only needed to add :class:`Group` objects or
@@ -497,7 +501,7 @@ class Guide(Model, BaseGuide):
         a hand-written support matches neither the latent's support nor the
         real line, or when the guide contains enumerated latents, and
         ``NotImplementedError`` for a hand-written entry that depends on other
-        guide nodes. :func:`BBVI` calls it.
+        guide nodes. :func:`bbvi` calls it.
         """
         model = self.model if model is None else model
         pieces = self._finalize(model)

@@ -21,7 +21,8 @@ sampled for comparison: NUTS then takes all continuous parameters in one block
 and Gibbs takes ``z``. Both schemes must give the same posterior.
 
 The covariate is standardised and the per-observation noise scale is built
-from deterministic blocks (``Affine`` and ``Multiply``). The figures show the
+directly with operator syntax (``alpha + beta * z_cov`` and
+``(1.0 + (outlier_inflation - 1.0) * z) * sigma``). The figures show the
 fitted line with each point coloured by its posterior outlier probability, and
 the marginal posteriors from both schemes overlaid.
 """
@@ -30,7 +31,6 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Affine, Linear, Multiply
 from BayesianDLL.Distributions import Bernoulli, Beta, HalfNormal, Normal
 
 
@@ -62,11 +62,10 @@ def robust_model(samplers):
         # A one-dimensional random walk mixes best at about 44% acceptance.
         w_settings = {"target_accept_rate": 0.44} if choice("w") == "metropolis" else {}
         w = RandomParameter("w", Beta(1.0, 9.0), sampler=choice("w"), **w_settings)
-        mu = Linear("mu", z_cov, coefficients=beta, intercept=alpha)
+        mu = alpha + beta * z_cov
         with plate("observations", n_obs):
             z = RandomParameter("z", Bernoulli(w), shape=(), sampler=choice("z"))
-            factor = Affine("factor", z, loc=1.0, scale=outlier_inflation - 1.0)
-            scale = Multiply("scale", factor, sigma)
+            scale = (1.0 + (outlier_inflation - 1.0) * z) * sigma
             ObservedParameter("y", Normal(mu, scale), y)
     return model
 

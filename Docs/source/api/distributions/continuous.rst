@@ -1,7 +1,7 @@
 Continuous Distributions
 ========================
 
-Univariate continuous probability distributions for real-valued random variables.
+Univariate continuous distributions.
 
 .. currentmodule:: BayesianDLL.Distributions
 
@@ -50,5 +50,29 @@ Univariate continuous probability distributions for real-valued random variables
    :show-inheritance:
 
 .. autoclass:: StudentT
+   :members:
+   :show-inheritance:
+
+.. autoclass:: Weibull
+   :members:
+   :show-inheritance:
+
+.. autoclass:: LogLogistic
+   :members:
+   :show-inheritance:
+
+.. autoclass:: Gumbel
+   :members:
+   :show-inheritance:
+
+.. autoclass:: VonMises
+   :members:
+   :show-inheritance:
+
+.. autoclass:: Horseshoe
+   :members:
+   :show-inheritance:
+
+.. autoclass:: RegularizedHorseshoe
    :members:
    :show-inheritance:

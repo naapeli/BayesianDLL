@@ -1,9 +1,7 @@
 Samplers
 ========
 
-BayesianDLL provides Hamiltonian Monte Carlo (No-U-Turn Sampler / NUTS), random-walk Metropolis,
-multivariate slice sampling, and discrete finite Gibbs sampling, as well as Sequential Monte Carlo (SMC)
-and exact ancestral predictive draws.
+MCMC transition kernels, Sequential Monte Carlo, predictive sampling, and result containers.
 
 .. toctree::
    :maxdepth: 2

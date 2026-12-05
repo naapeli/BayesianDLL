@@ -1,8 +1,8 @@
 Covariance Kernels
 ==================
 
-Stationary and non-stationary covariance kernels supporting automatic relevance determination (ARD)
-lengthscales and algebraic composition via sums and products.
+Stationary, non-stationary, warped, and multi-output covariance kernels.
+Kernels compose via ``+`` and ``*`` and support per-feature (ARD) lengthscales.
 
 .. currentmodule:: BayesianDLL.GP
 
@@ -42,6 +42,18 @@ lengthscales and algebraic composition via sums and products.
    :members:
    :show-inheritance:
 
+.. autoclass:: Polynomial
+   :members:
+   :show-inheritance:
+
+.. autoclass:: Cosine
+   :members:
+   :show-inheritance:
+
+.. autoclass:: ArcCosine
+   :members:
+   :show-inheritance:
+
 .. autoclass:: Constant
    :members:
    :show-inheritance:
@@ -59,6 +71,22 @@ lengthscales and algebraic composition via sums and products.
    :show-inheritance:
 
 .. autoclass:: ChangePoint
+   :members:
+   :show-inheritance:
+
+.. autoclass:: KumaraswamyWarp
+   :members:
+   :show-inheritance:
+
+.. autoclass:: TanhWarp
+   :members:
+   :show-inheritance:
+
+.. autoclass:: ChainWarp
+   :members:
+   :show-inheritance:
+
+.. autoclass:: WarpedKernel
    :members:
    :show-inheritance:
 

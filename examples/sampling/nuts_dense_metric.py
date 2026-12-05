@@ -37,7 +37,6 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Linear
 from BayesianDLL.Distributions import Normal
 from BayesianDLL.Evaluation import effective_sample_size
 
@@ -61,7 +60,7 @@ print(f"exact posterior correlation of intercept and slope: {correlation:.4f}")
 with Model() as model:
     X = Data("design", design)
     coefficients = RandomParameter("coefficients", Normal(0.0, prior_sd), shape=2)
-    mu = Linear("mu", X, coefficients=coefficients)
+    mu = X @ coefficients
     with plate("observations", n_obs):
         ObservedParameter("y", Normal(mu, noise), y)
 

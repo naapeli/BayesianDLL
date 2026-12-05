@@ -622,3 +622,80 @@ class OrderedTransform(Transform):
         grad = torch.ones_like(x_unconstrained)
         grad[..., :1] = 0
         return grad
+
+
+class SumToZeroTransform(Transform):
+    """Bijective isometric mapping between ``R^{K-1}`` and zero-sum vectors in ``R^K``.
+
+    Maps unconstrained vectors :math:`z \\in \\mathbb{R}^{K-1}` to the hyperplane
+    :math:`\\{x \\in \\mathbb{R}^K : \\sum_{i=1}^K x_i = 0\\}` via the orthonormal
+    Helmert basis :math:`Q \\in \\mathbb{R}^{K \\times (K-1)}` satisfying
+    :math:`Q^\\top Q = I_{K-1}` and :math:`\\mathbf{1}^\\top Q = \\mathbf{0}`:
+
+    .. math::
+        x = Q z, \\qquad z = Q^\\top x.
+
+    Because :math:`Q` is an isometry onto the :math:`(K-1)`-dimensional subspace,
+    the subspace volume element is preserved: ``log_abs_det_jacobian`` and
+    ``grad_log_abs_det_jacobian`` are identically zero.
+    """
+
+    @staticmethod
+    def _basis(dim, dtype, device):
+        if dim < 2:
+            raise ValueError(f"SumToZeroTransform requires constrained event size K >= 2, got {dim}.")
+        j = torch.arange(1, dim, dtype=dtype, device=device)
+        denom = torch.sqrt(j * (j + 1))
+        rows = torch.arange(dim, device=device).unsqueeze(1)
+        cols = torch.arange(dim - 1, device=device).unsqueeze(0)
+        Q = torch.where(rows <= cols, 1.0 / denom.unsqueeze(0), torch.zeros(dim, dim - 1, dtype=dtype, device=device))
+        idx = torch.arange(dim - 1, device=device)
+        Q[idx + 1, idx] = -j / denom
+        return Q
+
+    def unconstrained_shape(self, constrained_shape):
+        constrained_shape = tuple(constrained_shape)
+        if not constrained_shape or constrained_shape[-1] < 2:
+            raise ValueError(f"SumToZeroTransform requires constrained last dimension >= 2, got {constrained_shape}.")
+        return constrained_shape[:-1] + (constrained_shape[-1] - 1,)
+
+    def constrained_shape(self, unconstrained_shape):
+        unconstrained_shape = tuple(unconstrained_shape)
+        if not unconstrained_shape or unconstrained_shape[-1] < 1:
+            raise ValueError(f"SumToZeroTransform requires unconstrained last dimension >= 1, got {unconstrained_shape}.")
+        return unconstrained_shape[:-1] + (unconstrained_shape[-1] + 1,)
+
+    def forward(self, x_constrained):
+        x = torch.as_tensor(x_constrained)
+        Q = self._basis(x.shape[-1], x.dtype, x.device)
+        return x @ Q
+
+    def inverse(self, x_unconstrained):
+        z = torch.as_tensor(x_unconstrained)
+        Q = self._basis(z.shape[-1] + 1, z.dtype, z.device)
+        return z @ Q.transpose(-2, -1)
+
+    def derivative(self, x_unconstrained):
+        """Full Jacobian :math:`Q` of shape ``(..., K, K-1)``."""
+        z = torch.as_tensor(x_unconstrained)
+        K = z.shape[-1] + 1
+        Q = self._basis(K, z.dtype, z.device)
+        return Q.expand(*z.shape[:-1], K, K - 1).clone()
+
+    def vjp(self, x_unconstrained, cotangent):
+        """``J^T @ cotangent = Q^T @ cotangent`` without materialising batch copies of ``Q``."""
+        z = torch.as_tensor(x_unconstrained)
+        K = z.shape[-1] + 1
+        Q = self._basis(K, z.dtype, z.device)
+        out = cotangent @ Q
+        if out.shape[:-1] != z.shape[:-1]:
+            out = out.expand(*torch.broadcast_shapes(out.shape[:-1], z.shape[:-1]), K - 1)
+        return out
+
+    def log_abs_det_jacobian(self, x_unconstrained):
+        z = torch.as_tensor(x_unconstrained)
+        return torch.zeros((), dtype=z.dtype, device=z.device)
+
+    def grad_log_abs_det_jacobian(self, x_unconstrained):
+        return torch.zeros_like(torch.as_tensor(x_unconstrained))
+

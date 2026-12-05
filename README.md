@@ -9,7 +9,7 @@ The documentation, including the API reference and a gallery of the examples, is
 
 ## Environment
 
-Requires Python >= 3.10 and `uv`. ArviZ export (`to_arviz`) needs the optional `arviz` extra (Python >= 3.12).
+Requires Python >= 3.10 and `uv`.
 
 From the project root:
 
@@ -47,15 +47,13 @@ uv run pytest
 
 ### Logistic regression
 
-`Linear` creates the linear predictor, which is passed to the Bernoulli
-likelihood as `logits=`:
+Parameter operator overloading builds the linear predictor ``inputs * slope + intercept``, which is passed to the Bernoulli likelihood as ``logits=``:
 
 ```python
 import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Linear
 from BayesianDLL.Distributions import Bernoulli, Normal
 from BayesianDLL.Evaluation import Graphics, summary
 
@@ -68,7 +66,7 @@ with Model() as model:
     intercept = RandomParameter("intercept", Normal(0.0, 1.5))
     slope = RandomParameter("slope", Normal(0.0, 1.5))
 
-    logits = Linear("logits", inputs, coefficients=slope, intercept=intercept)
+    logits = inputs * slope + intercept
 
     with plate("observations", x):
         ObservedParameter("observations", Bernoulli(logits=logits), y)
@@ -84,18 +82,18 @@ plt.show()
 
 `ExactGP` analytically integrates out the latent function for a Gaussian
 likelihood. Variational inference then optimizes a guide over the GP
-hyperparameters:
+hyperparameters, and `model.posterior_predicative` draws posterior predictive
+samples at new inputs:
 
 ```python
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, VariationalParameter, plate
+from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, VariationalParameter, bbvi, plate
 from BayesianDLL.Deterministic import Exp
 from BayesianDLL.Distributions import Normal
 from BayesianDLL.Evaluation import Graphics, summary
-from BayesianDLL.GP import ExactGP, RBF, exact_gp_predictive
-from BayesianDLL.Variational import BBVI
+from BayesianDLL.GP import ExactGP, RBF
 
 
 x = torch.linspace(0.0, 1.0, 18, dtype=torch.float64)
@@ -139,16 +137,13 @@ with Guide(model) as guide:
     Exp("variance", q_log_variance)
     Exp("noise_variance", q_log_noise)
 
-BBVI(model, guide, n_samples=4, epochs=200, lr=5e-3)
+bbvi(model, guide, n_samples=4, epochs=200, lr=5e-3)
 trace = guide.sample(200, n_chains=2)
 print(summary(trace, include_deterministic=True))
 Graphics.plot_posterior(trace, vars="random")
 Graphics.plot_posterior(trace, vars="deterministic")
-predictions = exact_gp_predictive(
-    function,
-    trace,
-    y,
-    torch.linspace(-0.1, 1.1, 100, dtype=x.dtype),
-)
+
+inputs.set_value(torch.linspace(-0.1, 1.1, 100, dtype=x.dtype))
+predictions = model.posterior_predicative(trace, samples_per_step=4)
 plt.show()
 ```

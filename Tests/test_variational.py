@@ -1,9 +1,9 @@
 import pytest
 import torch
 
-from BayesianDLL import Guide, Model, RandomParameter, VariationalParameter, find_MAP
+from BayesianDLL import Guide, Model, RandomParameter, VariationalParameter, find_map
 from BayesianDLL.Distributions import Normal
-from BayesianDLL.Variational import BBVI, elbo
+from BayesianDLL.Variational import bbvi, elbo
 
 
 @pytest.mark.integration
@@ -11,15 +11,15 @@ from BayesianDLL.Variational import BBVI, elbo
 def test_map_recovers_conjugate_normal_mode(normal_model, use_method):
     before = normal_model.model_log_prob().item()
     if use_method:
-        normal_model.find_MAP(lr=0.08, epochs=250, verbose=False)
+        normal_model.find_map(lr=0.08, epochs=250, verbose=False)
     else:
-        find_MAP(normal_model, lr=0.08, epochs=250, verbose=False)
+        find_map(normal_model, lr=0.08, epochs=250, verbose=False)
     assert normal_model.params["mean"].constrained_value.item() == pytest.approx(1.6, abs=1e-4)
     assert normal_model.model_log_prob().item() > before
 
 
 def test_map_history_and_reporting(normal_model, capsys):
-    result = normal_model.find_MAP(epochs=5, callback_frequency=2)
+    result = normal_model.find_map(epochs=5, callback_frequency=2)
     history = result.history
     assert len(history) == 3
     assert capsys.readouterr().out.count("Epoch:") == 3
@@ -27,7 +27,7 @@ def test_map_history_and_reporting(normal_model, capsys):
 
 
 def test_map_records_history_when_silent(normal_model, capsys):
-    result = find_MAP(normal_model, epochs=5, callback_frequency=2, verbose=False)
+    result = find_map(normal_model, epochs=5, callback_frequency=2, verbose=False)
     assert len(result.history) == 3
     # log_prob is the log density at the returned values, not the last recorded one.
     assert result.log_prob == normal_model.model_log_prob().item()
@@ -93,7 +93,7 @@ def test_elbo_is_zero_for_identical_model_and_guide():
 @pytest.mark.integration
 def test_bbvi_approaches_analytic_normal_posterior(normal_model):
     guide, _, _ = make_guide(normal_model, mean_value=-1.0, std_value=1.0)
-    BBVI(normal_model, guide, epochs=200, n_samples=12, lr=0.05, verbose=False)
+    bbvi(normal_model, guide, epochs=200, n_samples=12, lr=0.05, verbose=False)
     dist = guide.params["mean"].distribution
     assert dist.mu.value.item() == pytest.approx(1.6, abs=0.18)
     assert dist.sigma.value.item() ** 2 == pytest.approx(4 / 13, abs=0.15)
@@ -102,7 +102,7 @@ def test_bbvi_approaches_analytic_normal_posterior(normal_model):
 
 def test_bbvi_reports_history(normal_model, capsys):
     guide, _, _ = make_guide(normal_model)
-    history = BBVI(normal_model, guide, epochs=4, n_samples=2, callback_frequency=2)
+    history = bbvi(normal_model, guide, epochs=4, n_samples=2, callback_frequency=2)
     assert len(history) == 2
     assert all(torch.isfinite(torch.tensor(history)))
     assert capsys.readouterr().out.count("ELBO:") == 2
@@ -149,10 +149,10 @@ def test_lognormal_guide_elbo_is_zero_for_the_exact_posterior():
 def test_bbvi_lognormal_guide_reaches_known_optimum():
     """For p = Exp(1) the best LogNormal(m, s) has s = 1 and m = -1/2."""
     model = _exponential_model()
-    from BayesianDLL.Distributions import LogTransform
+    from BayesianDLL.Distributions.Transforms import LogTransform
     with Guide(model) as guide:
         RandomParameter("x", LogNormal(VariationalParameter("m", torch.tensor([1.0])), VariationalParameter("s", torch.tensor([0.4]), transform=LogTransform())))
-    BBVI(model, guide, n_samples=16, epochs=1500, lr=0.02, verbose=False)
+    bbvi(model, guide, n_samples=16, epochs=1500, lr=0.02, verbose=False)
     distribution = guide.params["x"].distribution
     assert distribution.mu.value.item() == pytest.approx(-0.5, abs=0.12)
     assert distribution.sigma.value.item() == pytest.approx(1.0, abs=0.12)
@@ -233,7 +233,7 @@ def test_bbvi_float32_variational_parameters_with_float64_model():
     """Python-number VariationalParameters are float32; the model is float64."""
     from BayesianDLL import Guide, Model, RandomParameter, VariationalParameter
     from BayesianDLL.Distributions import Mixture, Normal
-    from BayesianDLL.Variational import BBVI
+    from BayesianDLL.Variational import bbvi
 
     torch.manual_seed(0)
     with Model() as model:
@@ -243,7 +243,7 @@ def test_bbvi_float32_variational_parameters_with_float64_model():
         std = VariationalParameter("std", 2, min=1e-3)
         RandomParameter("x", Normal(mean, std))
 
-    BBVI(model, guide, epochs=5, lr=1e-2, verbose=False)
+    bbvi(model, guide, epochs=5, lr=1e-2, verbose=False)
     assert mean.value.dtype == torch.float32
     assert std.value.dtype == torch.float32
 
@@ -335,7 +335,7 @@ def test_bbvi_rejects_objects_that_are_not_guides(normal_model):
     with Model() as not_a_guide:
         RandomParameter("mean", Normal(0.0, 1.0))
     with pytest.raises(TypeError, match="guide must be"):
-        BBVI(normal_model, not_a_guide, epochs=1, verbose=False)
+        bbvi(normal_model, not_a_guide, epochs=1, verbose=False)
 
 
 @pytest.mark.integration
@@ -343,10 +343,10 @@ def test_bbvi_guide_and_mean_field_group_reach_the_same_optimum(normal_model):
     """For a conjugate Normal model both Normal families contain the exact posterior N(1.6, 4/13)."""
     torch.manual_seed(0)
     guide, _, _ = make_guide(normal_model, mean_value=-1.0, std_value=1.0)
-    BBVI(normal_model, guide, epochs=1500, n_samples=16, lr=0.02, lrd=0.999, verbose=False)
+    bbvi(normal_model, guide, epochs=1500, n_samples=16, lr=0.02, lrd=0.999, verbose=False)
     torch.manual_seed(0)
     auto = Guide(normal_model, default_family="mean_field", init_scale=1.0)
-    BBVI(normal_model, auto, epochs=1500, n_samples=16, lr=0.02, lrd=0.999, verbose=False)
+    bbvi(normal_model, auto, epochs=1500, n_samples=16, lr=0.02, lrd=0.999, verbose=False)
     distribution = guide.params["mean"].distribution
     hand_loc, hand_scale = distribution.mu.value.item(), distribution.sigma.value.item()
     auto_loc, auto_scale = auto.groups[0].locs["mean"].value.item(), auto.groups[0].scales["mean"].value.item()

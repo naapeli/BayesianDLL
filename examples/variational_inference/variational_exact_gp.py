@@ -28,7 +28,7 @@ from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, 
 from BayesianDLL.Deterministic import Exp
 from BayesianDLL.Distributions import Normal
 from BayesianDLL.GP import RBF, ExactGP
-from BayesianDLL.Variational import BBVI
+from BayesianDLL.Variational import bbvi
 
 
 torch.manual_seed(0)
@@ -54,7 +54,7 @@ with Model() as model:
 # -----------------------------------
 
 guide = Guide(model, default_family="full_rank")
-history = BBVI(model, guide, n_samples=4, epochs=800, lr=0.03, lrd=0.998, callback_frequency=5, verbose=False)
+history = bbvi(model, guide, n_samples=4, epochs=800, lr=0.03, lrd=0.998, callback_frequency=5, verbose=False)
 variational = guide.sample(1200)
 print(f"final ELBO estimate: {sum(history[-20:]) / 20:.2f}")
 

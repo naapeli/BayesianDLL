@@ -1,8 +1,7 @@
 Variational Inference and Optimization
 ======================================
 
-Optimization and variational methods for posterior approximation, including maximum a posteriori (MAP) estimation,
-the Laplace Gaussian approximation, and black-box variational inference (BBVI) with flexible guide families.
+MAP estimation, black-box variational inference, and Laplace approximations.
 
 .. toctree::
    :maxdepth: 2

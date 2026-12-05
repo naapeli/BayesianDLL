@@ -42,9 +42,9 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Group, Guide, Model, ObservedParameter, RandomParameter, VariationalParameter, plate
-from BayesianDLL.Deterministic import Add, Index, Linear
-from BayesianDLL.Distributions import HalfNormal, LogNormal, LogTransform, Normal
-from BayesianDLL.Variational import BBVI
+from BayesianDLL.Distributions import HalfNormal, LogNormal, Normal
+from BayesianDLL.Distributions.Transforms import LogTransform
+from BayesianDLL.Variational import bbvi
 
 torch.manual_seed(0)
 
@@ -64,8 +64,7 @@ with Model() as model:
     sigma = RandomParameter("sigma", HalfNormal(1.0))
     u = RandomParameter("u", Normal(0.0, tau), shape=(n_groups,))
     with plate("observations", x_data):
-        intercept = Add("intercept", mu, Index("u_obs", u, group_data))
-        mean = Linear("mean", x_data, coefficients=beta, intercept=intercept)
+        mean = mu + u[group_data] + beta * x_data
         ObservedParameter("y", Normal(mean, sigma), y)
 
 # %%
@@ -103,7 +102,7 @@ histories, traces, seconds = {}, {}, {}
 for label, guide in guides.items():
     torch.manual_seed(1)
     start = time.perf_counter()
-    histories[label] = BBVI(model, guide, n_samples=2, epochs=4000, lr=0.03, lrd=0.999, callback_frequency=5, verbose=False)
+    histories[label] = bbvi(model, guide, n_samples=2, epochs=4000, lr=0.03, lrd=0.999, callback_frequency=5, verbose=False)
     seconds[label] = time.perf_counter() - start
     traces[label] = guide.sample(1500)
 

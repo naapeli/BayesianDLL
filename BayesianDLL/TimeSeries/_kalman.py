@@ -205,3 +205,95 @@ def kalman_backward(cache, mask, Tm):
     ybar = mask * vbar_all
     grads = {"y": ybar, "d": -ybar, "T": Tbar, "Z": Zbar, "H": Hbar, "RQR": Pb_all.sum(0), "a": abar, "P": Pbar}
     return {name: _to_torch(value, like) for name, value in grads.items()}
+
+
+def kalman_smooth(cache, Tm):
+    """Rauch-Tung-Striebel state smoother via the disturbance-form backward recursion.
+
+    Uses the cached prediction-form quantities from :func:`kalman_forward` without inverting
+    predicted state covariances ``P_t``, so it remains exact even when ``P_t`` is singular.
+    Returns ``(smoothed_mean, smoothed_cov, filtered_mean, filtered_cov)`` as torch tensors with
+    time on axis ``-2`` (``(*B, N, m)`` and ``(*B, N, m, m)``).
+    """
+    like = Tm
+    xp = _NumPy if isinstance(cache[-1], np.ndarray) else _Torch
+    Tm = Tm.detach().numpy() if xp is _NumPy else Tm.detach()
+    a_list, P_list, Pn_list, Y_list, Finv_list, u_list, Zs, _, _, _ = cache
+    N = len(a_list)
+    if N == 0:
+        B, m = Tm.shape[:-2], Tm.shape[-1]
+        empty_m = like.new_empty(*B, 0, m)
+        empty_mm = like.new_empty(*B, 0, m, m)
+        return empty_m, empty_mm, empty_m, empty_mm
+    r = xp.zeros_like(a_list[0])
+    Nmat = xp.zeros_like(Tm)
+    sm_mean = [None] * N
+    sm_cov = [None] * N
+    filt_mean = [None] * N
+    filt_cov = [None] * N
+    with xp.quiet():
+        for t in range(N - 1, -1, -1):
+            a, P, Pn, Y, Finv, u, Zt = a_list[t], P_list[t], Pn_list[t], Y_list[t], Finv_list[t], u_list[t], Zs[t]
+            filt_mean[t] = a + _mv(Y, u)
+            filt_cov[t] = 0.5 * (Pn + _t(Pn))
+            Ztt = _t(Zt)
+            L = Tm - Tm @ Y @ Finv @ Zt
+            Lt = _t(L)
+            r = _mv(Ztt, u) + _mv(Lt, r)
+            Nmat = Ztt @ Finv @ Zt + Lt @ Nmat @ L
+            Nmat = 0.5 * (Nmat + _t(Nmat))
+            sm_mean[t] = a + _mv(P, r)
+            V = P - P @ Nmat @ P
+            sm_cov[t] = 0.5 * (V + _t(V))
+    return (
+        _to_torch(xp.stack(sm_mean), like).movedim(0, -2),
+        _to_torch(xp.stack(sm_cov), like).movedim(0, -3),
+        _to_torch(xp.stack(filt_mean), like).movedim(0, -2),
+        _to_torch(xp.stack(filt_cov), like).movedim(0, -3),
+    )
+
+
+def kalman_smooth_mean_batch(cache, Tm, mask, y_batch):
+    """Smoothed state means for a batch of zero-mean, zero-offset series ``y_batch`` ``(S, *B, N, k)``.
+
+    Reuses ``P_t, Y_t, F_t^{-1}, Z_t^*`` from :func:`kalman_forward` (which do not depend on the
+    observation values, only on the missingness ``mask`` and system matrices) so no matrix
+    inversions or state-covariance updates are repeated across the ``S`` draws.
+    """
+    like = Tm
+    xp = _NumPy if isinstance(cache[-1], np.ndarray) else _Torch
+    n_samples = y_batch.shape[0]
+    y_tm = y_batch.detach().to(dtype=like.dtype, device=like.device).movedim(-2, 0)
+    mask_t = mask.detach()
+    if xp is _NumPy:
+        Tm = Tm.detach().numpy()
+        y_tm = y_tm.numpy()
+        mask_t = mask_t.numpy()
+    else:
+        Tm = Tm.detach()
+    a_list, P_list, _, Y_list, Finv_list, _, Zs, _, _, _ = cache
+    N = len(a_list)
+    B, m = Tm.shape[:-2], Tm.shape[-1]
+    if N == 0:
+        return like.new_empty(n_samples, *B, 0, m)
+    vy = y_tm * mask_t[:, None]
+    a = xp.zeros((n_samples, *B, m), vy)
+    a_plus = [None] * N
+    u_plus = [None] * N
+    with xp.quiet():
+        for t in range(N):
+            Zt, Y, Finv = Zs[t], Y_list[t], Finv_list[t]
+            v = vy[t] - _mv(Zt, a)
+            u = _mv(Finv, v)
+            a_plus[t] = a
+            u_plus[t] = u
+            a = _mv(Tm, a + _mv(Y, u))
+        r = xp.zeros_like(a)
+        sm_mean = [None] * N
+        for t in range(N - 1, -1, -1):
+            Zt, Y, Finv, P = Zs[t], Y_list[t], Finv_list[t], P_list[t]
+            Ztt = _t(Zt)
+            L = Tm - Tm @ Y @ Finv @ Zt
+            r = _mv(Ztt, u_plus[t]) + _mv(_t(L), r)
+            sm_mean[t] = a_plus[t] + _mv(P, r)
+    return _to_torch(xp.stack(sm_mean), like).movedim(0, -2)

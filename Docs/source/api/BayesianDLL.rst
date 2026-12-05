@@ -1,8 +1,7 @@
 BayesianDLL
 ===========
 
-The core probabilistic programming building blocks are importable directly from the top-level ``BayesianDLL`` package.
-These include the model context manager, plate indexing, parameter node types, and high-level sampling, prediction, and transformation functions.
+Core model, parameter, and inference utilities imported directly from ``BayesianDLL``.
 
 Model and Context
 -----------------
@@ -55,13 +54,18 @@ Inference and Model Operations
 .. autofunction:: point_trace
 
 .. autofunction:: prior_predicative
+   :no-index:
 
 .. autofunction:: posterior_predicative
+   :no-index:
 
 .. autofunction:: sample
    :no-index:
 
-.. autofunction:: find_MAP
+.. autofunction:: sample_smc
+   :no-index:
+
+.. autofunction:: find_map
    :no-index:
 
 .. autoclass:: MAPResult
@@ -69,7 +73,13 @@ Inference and Model Operations
    :show-inheritance:
    :no-index:
 
-.. autofunction:: laplace_approximation
+.. autofunction:: laplace
+   :no-index:
+
+.. autofunction:: bbvi
+   :no-index:
+
+.. autofunction:: elbo
    :no-index:
 
 Packages

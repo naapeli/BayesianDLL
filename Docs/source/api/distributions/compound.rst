@@ -1,7 +1,7 @@
 Compound and Transformed Distributions
 ======================================
 
-Composite, mixture, and truncated probability distribution wrappers.
+Mixture, truncated, censored, ordered, and transformed distribution wrappers.
 
 .. currentmodule:: BayesianDLL.Distributions
 

@@ -2,12 +2,16 @@
 Laplace Approximation
 =====================
 
-``laplace_approximation`` finds the posterior mode in the unconstrained space,
-computes the Hessian ``H`` of the log joint density there (finite differences
-of the model's gradient), and approximates the posterior by the Gaussian
-``N(mode, (-H)^-1)``. It also returns the Laplace estimate of the log
-marginal likelihood. The method is cheap and accurate when the posterior is
-close to Gaussian in the unconstrained coordinates.
+``laplace`` finds the posterior mode in unconstrained space, computes the
+Hessian ``H`` of the log joint density there, and approximates the posterior by
+a Gaussian ``N(mode, (-H)^-1)`` (``family="full_rank"``, default) or a diagonal
+Gaussian ``N(mode, diag(-H)^-1)`` (``family="mean_field"``). It also computes
+the Laplace estimate of the log marginal likelihood.
+
+The returned :class:`~BayesianDLL.Variational.LaplaceApproximation` inherits
+from :class:`~BayesianDLL.Variational.BaseGuide`, so it works with ``sample``,
+``moments``, ``elbo``, and ``bbvi`` just like a ``Guide`` (for example, to
+refine the Laplace Gaussian further by maximising the ELBO).
 
 ``hessian="fd"`` (default) is the exact Hessian. ``hessian="ggn"`` uses the
 positive semi-definite generalised Gauss-Newton matrix instead, which is the
@@ -22,14 +26,8 @@ Two models are approximated, each with an exact or sampled reference:
    so the approximation of ``p`` itself is a logit-normal, which follows the
    skewed Beta closely.
 2. **Logistic regression.** ``y_i ~ Bernoulli(logits = a + b x_i)`` with a
-   standardised covariate, compared with NUTS. ``Bernoulli(logits=...)``
-   evaluates the likelihood in a numerically stable way, and ``Linear``
-   builds the logits.
-
-The figures show the approximate and exact posterior of ``p``; the joint and
-marginal posteriors of the regression coefficients (Laplace ellipse over
-NUTS draws); and the fitted probability curve with its 90% band under both
-methods.
+   standardised covariate, comparing full-rank Laplace, mean-field Laplace,
+   and NUTS.
 """
 
 import math
@@ -37,8 +35,7 @@ import math
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, laplace_approximation, plate
-from BayesianDLL.Deterministic import Linear
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, bbvi, elbo, laplace, plate
 from BayesianDLL.Distributions import Bernoulli, Beta, Normal
 
 
@@ -57,18 +54,21 @@ with Model() as coin_model:
     with plate("flips", n):
         ObservedParameter("y", Bernoulli(p), flips)
 
-coin_laplace = laplace_approximation(coin_model, map_epochs=300, lr=0.05)
+coin_laplace = laplace(coin_model, epochs=300, lr=0.05)
 exact_log_evidence = (
     math.lgamma(a + k) + math.lgamma(b + n - k) - math.lgamma(a + b + n)
     - (math.lgamma(a) + math.lgamma(b) - math.lgamma(a + b))
 )
+coin_moments = coin_laplace.moments("constrained", n_samples=10000)
 print(f"{k} successes in {n} flips; p at the mode of logit(p): {coin_laplace.map_estimate()['p'].item():.3f}")
+print(f"Constrained E[p]: Laplace {coin_moments.mean('p').item():.3f}, exact {(a + k) / (a + b + n):.3f}")
 print(f"log marginal likelihood: Laplace {coin_laplace.log_marginal_likelihood.item():.4f}, exact {exact_log_evidence:.4f}")
+print(f"ELBO of Laplace guide:   {elbo(coin_model, coin_laplace, n_samples=200)[0].item():.4f}")
 coin_draws = coin_laplace.sample(20000)["p"].flatten()
 
 # %%
-# Logistic regression: comparison with NUTS
-# -----------------------------------------
+# Logistic regression: full-rank vs mean-field Laplace, BBVI refinement, and NUTS
+# -------------------------------------------------------------------------------
 
 n_observations = 80
 x_raw = 10.0 + 3.0 * torch.randn(n_observations, dtype=torch.float64)
@@ -82,12 +82,23 @@ with Model() as logistic_model:
     slope = RandomParameter("slope", Normal(0.0, 2.5))
     x_data = Data("x", x)
     with plate("observations", x_data):
-        logits = Linear("logits", x_data, coefficients=slope, intercept=intercept)
+        logits = intercept + slope * x_data
         ObservedParameter("y", Bernoulli(logits=logits), labels)
 
-logistic_laplace = laplace_approximation(logistic_model, map_epochs=500, lr=0.05)
-logistic_ggn = laplace_approximation(logistic_model, map_epochs=500, lr=0.05, hessian="ggn")
-print("Gauss-Newton Laplace sd:", logistic_ggn.cov.diagonal().sqrt().tolist())
+logistic_laplace = laplace(logistic_model, epochs=500, lr=0.05)
+logistic_mf = laplace(logistic_model, epochs=0, family="mean_field")
+logistic_ggn = laplace(logistic_model, epochs=0, hessian="ggn")
+print("Full-rank Laplace sd:    ", logistic_laplace.cov.diagonal().sqrt().tolist())
+print("Mean-field Laplace sd:   ", logistic_mf.cov.diagonal().sqrt().tolist())
+print("Gauss-Newton Laplace sd: ", logistic_ggn.cov.diagonal().sqrt().tolist())
+
+# Because LaplaceApproximation is a BaseGuide, it can also be refined with bbvi:
+logistic_refined = laplace(logistic_model, epochs=0)
+elbo_before = elbo(logistic_model, logistic_refined, n_samples=128)[0].item()
+bbvi(logistic_model, logistic_refined, n_samples=8, epochs=150, lr=0.01, verbose=False)
+elbo_after = elbo(logistic_model, logistic_refined, n_samples=128)[0].item()
+print(f"ELBO before -> after BBVI refinement: {elbo_before:.3f} -> {elbo_after:.3f}")
+
 laplace_trace = logistic_laplace.sample(4000)
 nuts_trace = logistic_model.sample(n_samples=1000, warmup_length=500, n_chains=4, progress_bar=False, seed=1, delta=0.9,
                                   chain_method="vectorized")
@@ -101,7 +112,7 @@ print("Laplace mean:", logistic_laplace.mean.tolist(), " sd:", logistic_laplace.
 # -------
 # Left: the logit-normal Laplace approximation of ``p`` against the exact
 # Beta posterior. Middle: NUTS draws of the regression coefficients with the
-# 50% and 95% contours of the Laplace Gaussian. Right: the posterior
+# 95% contours of full-rank and mean-field Laplace. Right: the posterior
 # probability curve ``sigmoid(a + b x)`` with 90% bands from both methods,
 # over the 0/1 data.
 
@@ -120,11 +131,13 @@ axes[1].scatter(nuts_trace["intercept"].flatten(), nuts_trace["slope"].flatten()
 for radius, style in ((1.177, "--"), (2.448, "-")):  # 50% and 95% regions of a 2-D Gaussian
     contour = logistic_laplace.mean.unsqueeze(-1) + radius * logistic_laplace.scale_tril @ circle
     axes[1].plot(contour[0], contour[1], color="C3", linestyle=style, lw=2,
-                 label=f"Laplace {'50' if radius < 2 else '95'}% contour")
+                 label=f"Full-rank {'50' if radius < 2 else '95'}%")
+mf_contour = logistic_mf.mean.unsqueeze(-1) + 2.448 * logistic_mf.scale_tril @ circle
+axes[1].plot(mf_contour[0], mf_contour[1], color="C0", linestyle=":", lw=2, label="Mean-field 95%")
 axes[1].set_xlabel("intercept")
 axes[1].set_ylabel("slope")
 axes[1].set_title("Logistic regression coefficients")
-axes[1].legend(fontsize="small", ncol=3, loc="upper center", bbox_to_anchor=(0.5, -0.14))
+axes[1].legend(fontsize="small", ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.14))
 
 grid_raw = torch.linspace(x_raw.min() - 1, x_raw.max() + 1, 150, dtype=torch.float64)
 grid = (grid_raw - x_mean) / x_std

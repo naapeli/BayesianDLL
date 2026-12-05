@@ -313,7 +313,7 @@ def test_condition_validation_errors():
 
 
 def test_variational_parameter_transform():
-    from BayesianDLL.Distributions import LogTransform, LogitTransform
+    from BayesianDLL.Distributions.Transforms import LogTransform, LogitTransform
     p_log = VariationalParameter("variance", torch.tensor([0.5, 2.0]), min=0.1, transform=LogTransform())
     torch.testing.assert_close(p_log.unconstrained_value, torch.log(torch.tensor([0.5, 2.0])))
     torch.testing.assert_close(p_log.unconstrained_grad(torch.tensor([1.0, 1.0])), torch.tensor([0.5, 2.0]))

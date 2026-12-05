@@ -15,7 +15,7 @@ the fan-in of each layer: ``W_1, b_1 ~ N(0, 1)`` (one input) and
 ``w_2 ~ N(0, 1 / sqrt(H))``, so that the prior function has unit scale
 whatever ``H`` is. The noise gets a tight prior on the log scale,
 ``log sigma ~ N(log 0.2, 0.3)`` with ``sigma = Exp(log sigma)``. The network
-is assembled from ``MatMul``, ``Add`` and ``Tanh`` blocks.
+is assembled using ``@``, ``+`` and ``Tanh`` blocks.
 
 **Why variational inference.** The posterior of a neural network is highly
 multimodal: permuting the hidden units, or flipping the signs of a unit's
@@ -46,10 +46,10 @@ import time
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, laplace_approximation, plate
-from BayesianDLL.Deterministic import Add, Exp, Linear, MatMul, Tanh
+from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, laplace, plate
+from BayesianDLL.Deterministic import Exp, Tanh
 from BayesianDLL.Distributions import Normal
-from BayesianDLL.Variational import BBVI
+from BayesianDLL.Variational import bbvi
 
 
 torch.manual_seed(5)
@@ -76,8 +76,8 @@ def build_model():
         log_sigma = RandomParameter("log_sigma", Normal(math.log(0.2), 0.3), initial_value=torch.tensor([math.log(0.2)], dtype=torch.float64))
         sigma = Exp("sigma", log_sigma)
         with plate("observations", n_observations):
-            hidden = Tanh("hidden", Add("pre_activation", MatMul("x_W1", inputs, W1), b1))  # (N, H)
-            f = Add("f", MatMul("h_w2", hidden, w2), b2)  # (N,)
+            hidden = Tanh("hidden", inputs @ W1 + b1)  # (N, H)
+            f = hidden @ w2 + b2  # (N,)
             ObservedParameter("y", Normal(f, sigma), y)
     return model
 
@@ -93,12 +93,12 @@ def build_model():
 torch.manual_seed(0)
 model = build_model()
 mean_field = Guide(model, default_family="mean_field", init_scale=0.05)
-history_mean_field = BBVI(model, mean_field, n_samples=4, epochs=3000, lr=0.02, lrd=0.999, callback_frequency=10, verbose=False)
+history_mean_field = bbvi(model, mean_field, n_samples=4, epochs=3000, lr=0.02, lrd=0.999, callback_frequency=10, verbose=False)
 
 full_rank = Guide(model, default_family="full_rank")
 full_rank.groups[0].loc_parameter.set_new_value(mean_field.groups[0].loc)
 full_rank.groups[0].scale_tril_parameter.set_new_value(torch.diag(mean_field.groups[0].scale))
-history_full_rank = BBVI(model, full_rank, n_samples=4, epochs=1500, lr=0.005, lrd=0.999, callback_frequency=10, verbose=False)
+history_full_rank = bbvi(model, full_rank, n_samples=4, epochs=1500, lr=0.005, lrd=0.999, callback_frequency=10, verbose=False)
 
 fits = {
     "mean-field": (mean_field.sample(2000), history_mean_field),
@@ -158,9 +158,8 @@ plt.show()
 # %%
 # A deeper network: where mean-field VI breaks down
 # -------------------------------------------------
-# Neural network architectures can be constructed using deterministic layer
-# blocks by composing :class:`~BayesianDLL.Deterministic.Linear` and
-# :class:`~BayesianDLL.Deterministic.Tanh` blocks.
+# Neural network architectures can be constructed using operator expressions
+# ``@``, ``+`` and :class:`~BayesianDLL.Deterministic.Tanh` blocks.
 #
 # Here a four-hidden-layer MLP (1 -> 8 -> 8 -> 8 -> 8 -> 1) is fitted to a composite
 # signal :math:`\sin(1.5 x) + 0.5 \sin(3.5 x)`. The weights use fan-in priors with scale
@@ -178,7 +177,7 @@ plt.show()
 #   band is narrow where the data are and widens beyond them.
 # * **Gauss-Newton Laplace.** The exact Hessian of the log joint is indefinite
 #   at the Adam result, but the generalised Gauss-Newton matrix is positive
-#   semi-definite, so ``laplace_approximation(..., hessian="ggn")`` refines the
+#   semi-definite, so ``laplace(..., hessian="ggn")`` refines the
 #   mode with Levenberg-Marquardt steps and gives a Gaussian over all 242
 #   unconstrained values. Pushing that Gaussian through the network at sampled
 #   weights fails (the weights are widely spread and the network is highly
@@ -226,20 +225,20 @@ with Model() as deep_bnn:
     sigma_deep = Exp("sigma_deep", RandomParameter("log_sigma_deep", Normal(math.log(0.15), 0.3),
                                                    initial_value=torch.tensor([math.log(0.15)], dtype=torch.float64)))
 
-    h1 = Tanh("h1", Linear("h1_lin", x_in, coefficients=w1, intercept=b1))
-    h2 = Tanh("h2", Linear("h2_lin", h1, coefficients=w2, intercept=b2))
-    h3 = Tanh("h3", Linear("h3_lin", h2, coefficients=w3, intercept=b3))
-    h4 = Tanh("h4", Linear("h4_lin", h3, coefficients=w4, intercept=b4))
-    f_mlp = Linear("f_mlp", h4, coefficients=w5, intercept=b5)
+    h1 = Tanh("h1", x_in @ w1 + b1)
+    h2 = Tanh("h2", h1 @ w2 + b2)
+    h3 = Tanh("h3", h2 @ w3 + b3)
+    h4 = Tanh("h4", h3 @ w4 + b4)
+    f_mlp = h4 @ w5 + b5
     with plate("deep_obs", x_in):
         ObservedParameter("y_deep", Normal(f_mlp, sigma_deep), y_deep)
 
 # Start at the MAP mode: random initial weights are far from the posterior mass.
-deep_bnn.find_MAP(lr=0.03, epochs=1500, verbose=False)
+deep_bnn.find_map(lr=0.03, epochs=1500, verbose=False)
 map_values = {name: parameter.constrained_value.clone() for name, parameter in deep_bnn.params.items()}
 
 deep_guide = Guide(deep_bnn, default_family="mean_field", init_scale=0.05)
-deep_history = BBVI(deep_bnn, deep_guide, n_samples=4, epochs=800, lr=0.01, lrd=0.999, verbose=False)
+deep_history = bbvi(deep_bnn, deep_guide, n_samples=4, epochs=800, lr=0.01, lrd=0.999, verbose=False)
 deep_draws = {"mean-field VI": {k: v.squeeze(0) for k, v in deep_guide.sample(200).items()}}
 print(f"Deep BNN mean-field VI: final ELBO {sum(deep_history[-20:]) / 20:.1f}")
 
@@ -273,16 +272,16 @@ deep_functions = {label: network_outputs(draws) for label, draws in deep_draws.i
 # value below is the default.
 deep_bnn.set_params(map_values)
 start = time.perf_counter()
-laplace_full = laplace_approximation(deep_bnn, map_epochs=0, hessian="ggn", newton_steps=100, damping=1e-3)
+laplace_full = laplace(deep_bnn, epochs=0, hessian="ggn", newton_steps=100, damping=1e-3)
 print(f"Deep BNN Gauss-Newton Laplace: {time.perf_counter() - start:.1f} s, "
       f"gradient norm {max(float(g.abs().max()) for g in deep_bnn.joint_grad_log_prob().values()):.2f}")
-laplace_last = laplace_approximation(deep_bnn, map_epochs=0, hessian="ggn", newton_steps=0, params=["w5", "b5"])
+laplace_last = laplace(deep_bnn, epochs=0, hessian="ggn", newton_steps=0, params=["w5", "b5"])
 # ``predictive`` linearises the deterministic inputs of the likelihood that depend on Data.
 print("Linearised outputs:", laplace_full.linearised_outputs())
 grid_inputs = ((grid_raw - x_deep_mean) / x_deep_std).unsqueeze(-1)
 x_in.set_value(grid_inputs)
 for label, approximation in (("Laplace (all weights)", laplace_full), ("Laplace (last layer)", laplace_last)):
-    deep_functions[label] = approximation.predictive(n_samples=100)["f_mlp"] * y_deep_std + y_deep_mean
+    deep_functions[label] = approximation.predictive(n_samples=100)[f_mlp.name] * y_deep_std + y_deep_mean
 x_in.set_value(x_deep.unsqueeze(-1))
 
 fig, axes = plt.subplots(2, 2, figsize=(13, 8), sharex=True, sharey=True, layout="constrained")
@@ -301,5 +300,5 @@ for ax in axes[1]:
 for ax in axes[:, 0]:
     ax.set_ylabel("f(x)")
 axes[1, 1].legend(fontsize="small", loc="upper right")
-fig.suptitle("Four-hidden-layer Bayesian neural network (Linear & Tanh layers)")
+fig.suptitle("Four-hidden-layer Bayesian neural network (Tanh layers)")
 plt.show()

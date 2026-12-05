@@ -238,7 +238,7 @@ def test_learning_inducing_points_improves_the_vfe_bound():
         function = ExactGP("f", inputs, RBF(0.3, 1.0), inducing_points=z, noise_variance=0.01, method="vfe")
         ObservedParameter("y", function, y)
     fixed_bound = _bound_at(x, y, z_bad)
-    model.find_MAP(lr=0.05, epochs=400, verbose=False)
+    model.find_map(lr=0.05, epochs=400, verbose=False)
     learned = model.params["z"].constrained_value.clone()
     learned_bound = _bound_at(x, y, learned)
     exact = None

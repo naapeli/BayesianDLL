@@ -32,9 +32,8 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Linear
 from BayesianDLL.Distributions import Normal
-from BayesianDLL.Variational import BBVI
+from BayesianDLL.Variational import bbvi
 
 torch.manual_seed(0)
 
@@ -47,7 +46,7 @@ y = design @ true_beta + noise * torch.randn(n, dtype=torch.float64)
 with Model() as model:
     X = Data("X", design)
     beta = RandomParameter("beta", Normal(0.0, 3.0), shape=(d,), initial_value=torch.zeros(d, dtype=torch.float64))
-    mu = Linear("mu", X, coefficients=beta)
+    mu = X @ beta
     with plate("obs", n):
         ObservedParameter("y", Normal(mu, noise), y)
 
@@ -75,7 +74,7 @@ print(f"{'guide':18s} {'cov. parameters':>15s} {'KL(q || exact)':>15s} {'time':>
 for label, guide in guides.items():
     torch.manual_seed(1)
     start = time.perf_counter()
-    BBVI(model, guide, n_samples=4, epochs=1000, lr=0.03, lrd=0.998, verbose=False)
+    bbvi(model, guide, n_samples=4, epochs=1000, lr=0.03, lrd=0.998, verbose=False)
     elapsed = time.perf_counter() - start
     moments = guide.moments()
     fitted[label] = moments

@@ -11,8 +11,8 @@ functions are close to orthogonal, so their coefficients are nearly
 uncorrelated a posteriori (the monomials ``x, x^3, x^5`` are almost
 collinear). The response is standardised, so a ``Normal(0, 1)`` prior on each
 coefficient and a ``HalfNormal(1)`` prior on the noise are weakly informative
-whatever the units of ``y``. The deterministic blocks ``Affine`` and
-``Multiply`` map the mean and the noise back to the original scale.
+whatever the units of ``y``. Arithmetic expressions on the parameters map the
+mean and the noise back to the original scale.
 
 The figures compare the prior and the posterior predictive distributions with
 the data, and show the fitted curve with credible bands next to the true
@@ -24,9 +24,8 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Affine, Linear, Multiply
 from BayesianDLL.Distributions import HalfNormal, Normal
-from BayesianDLL.Evaluation import Graphics, summary
+from BayesianDLL.Evaluation import Graphics, check_diagnostics, summary
 
 
 torch.manual_seed(7)
@@ -62,9 +61,9 @@ with Model() as model:
     coefficients = RandomParameter("coefficients", Normal(0.0, 1.0), shape=degree + 1)
     sigma_std = RandomParameter("sigma_std", HalfNormal(1.0))
 
-    curve_std = Linear("curve_std", features, coefficients=coefficients)
-    mu = Affine("mu", curve_std, loc=y_mean, scale=y_sd)
-    sigma = Multiply("sigma", sigma_std, y_sd)
+    curve_std = features @ coefficients
+    mu = y_mean + y_sd * curve_std
+    sigma = sigma_std * y_sd
 
     with plate("observations", n_obs):
         ObservedParameter("y", Normal(mu, sigma), y)
@@ -73,8 +72,9 @@ prior_predictive = model.prior_predicative(30, samples_per_step=10, progress_bar
 result = model.sample(1000, 500, n_chains=4, seed=2, delta=0.85, progress_bar=False)
 posterior_predictive = model.posterior_predicative(result, n_samples=30, samples_per_step=10, progress_bar=False)
 
-print(summary({name: result[name] for name in ("coefficients", "sigma")}).to_string())
+print(summary({"coefficients": result["coefficients"], "sigma": result[sigma.name]}).to_string())
 print(f"true noise standard deviation: {sigma_true} (the estimate also absorbs the misfit of degree {degree})")
+print(check_diagnostics(result))
 
 # %%
 # Prior and posterior predictive distributions
@@ -95,7 +95,7 @@ for ax in axes:
 x_grid = torch.linspace(x_min, x_max, 300, dtype=torch.float64)
 draws = result["coefficients"].reshape(-1, degree + 1)
 curves = y_mean + y_sd * draws @ chebyshev_features(x_grid).T
-noise = result["sigma"].reshape(-1, 1)
+noise = result[sigma.name].reshape(-1, 1)
 new_obs = curves + noise * torch.randn_like(curves)
 
 fig, ax = plt.subplots(figsize=(9, 5.5), layout="constrained")

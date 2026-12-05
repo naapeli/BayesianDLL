@@ -7,7 +7,7 @@ from BayesianDLL.Distributions import (
     ContinuousPositive, ContinuousRange, ContinuousReal, ContinuousSimplex,
     DiscretePositive, DiscreteRange, JointStateSpace, Union,
 )
-from BayesianDLL.Distributions._transforms import (
+from BayesianDLL.Distributions.Transforms import (
     IdentityTransform, InverseSoftPlusTransform, LogitTransform, LogTransform,
 )
 
@@ -89,3 +89,27 @@ def test_mixture_logsumexp_matches_torch():
     x = torch.randn(3, 5, 2, dtype=torch.float64) * 10
     for dim in (0, 1, -1):
         assert torch.allclose(_logsumexp(x, dim=dim), torch.logsumexp(x, dim=dim))
+
+
+def test_transforms_subpackage_exports():
+    import BayesianDLL.Distributions as D
+    import BayesianDLL.Distributions.Transforms as T
+
+    assert D.Transforms is T
+    expected = {
+        "Transform",
+        "IdentityTransform",
+        "LogTransform",
+        "LogitTransform",
+        "InverseSoftPlusTransform",
+        "StickBreakingTransform",
+        "CorrCholeskyTransform",
+        "ChainTransform",
+        "PositiveDefiniteTransform",
+        "OrderedTransform",
+        "SumToZeroTransform",
+    }
+    assert set(T.__all__) == expected
+    for name in expected:
+        assert hasattr(T, name)
+        assert not hasattr(D, name)

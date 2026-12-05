@@ -2,7 +2,7 @@
 Maximum a Posteriori Estimation
 ===============================
 
-``find_MAP`` maximises the log posterior density of a model with Adam and
+``find_map`` maximises the log posterior density of a model with Adam and
 leaves every latent at its optimum. It returns a point estimate, not a
 distribution, which makes it a quick first fit or a starting point for
 sampling.
@@ -30,8 +30,7 @@ the least-squares line.
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, find_MAP, plate
-from BayesianDLL.Deterministic import Linear
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, find_map, plate
 from BayesianDLL.Distributions import HalfNormal, Normal
 
 
@@ -50,10 +49,10 @@ with Model() as model:
     sigma = RandomParameter("sigma", HalfNormal(1.0))
     x_data = Data("x", x)
     with plate("observations", x_data):
-        line = Linear("line", x_data, coefficients=slope, intercept=intercept)
+        line = intercept + slope * x_data
         ObservedParameter("y", Normal(line, sigma), y)
 
-map_result = find_MAP(model, lr=0.05, epochs=300, callback_frequency=10, verbose=False)
+map_result = find_map(model, lr=0.05, epochs=300, callback_frequency=10, verbose=False)
 estimate = {name: map_result[name].item() for name in ("intercept", "slope", "sigma")}
 
 # Closed-form least-squares reference.
@@ -77,7 +76,7 @@ axes[0].plot(range(1, 10 * len(map_result.history) + 1, 10), map_result.history)
 axes[0].set_xlabel("Adam step")
 axes[0].set_ylabel("log posterior density")
 axes[0].set_ylim(map_result.log_prob - 200, map_result.log_prob + 20)
-axes[0].set_title("Convergence of find_MAP")
+axes[0].set_title("Convergence of find_map")
 
 grid = torch.linspace(0.0, 1.0, 100, dtype=torch.float64)
 map_line = estimate["intercept"] + estimate["slope"] * (grid - x_centre)

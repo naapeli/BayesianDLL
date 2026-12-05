@@ -1,11 +1,11 @@
 Maximum A Posteriori (MAP)
-==============================
+==========================
 
-Point estimation maximizing the unconstrained posterior log density via Adam.
+Point estimation of the posterior mode in unconstrained space.
 
 .. currentmodule:: BayesianDLL.Variational
 
-.. autofunction:: find_MAP
+.. autofunction:: find_map
 
 .. autoclass:: MAPResult
    :members:

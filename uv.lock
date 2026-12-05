@@ -113,11 +113,6 @@ dependencies = [
     { name = "tqdm" },
 ]
 
-[package.optional-dependencies]
-arviz = [
-    { name = "arviz", marker = "python_full_version >= '3.12'" },
-]
-
 [package.dev-dependencies]
 dev = [
     { name = "arviz", marker = "python_full_version >= '3.12'" },
@@ -137,7 +132,6 @@ docs = [
 
 [package.metadata]
 requires-dist = [
-    { name = "arviz", marker = "python_full_version >= '3.12' and extra == 'arviz'", specifier = ">=1.3.0" },
     { name = "cycler", specifier = ">=0.11" },
     { name = "loky", specifier = ">=3.5.6" },
     { name = "matplotlib", specifier = ">=3.8" },
@@ -147,7 +141,6 @@ requires-dist = [
     { name = "torch", specifier = ">=2.6" },
     { name = "tqdm", specifier = ">=4.64" },
 ]
-provides-extras = ["arviz"]
 
 [package.metadata.requires-dev]
 dev = [

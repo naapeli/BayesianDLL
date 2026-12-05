@@ -22,7 +22,7 @@ reports divergent transitions and fails to reach small ``tau``. Its estimates
 are biased, which no amount of extra sampling fixes.
 
 The **non-centered** model samples standardised effects ``z_j ~ N(0, 1)``
-and computes ``theta = mu + tau * z`` with the ``Affine`` block. A priori,
+and computes ``theta = mu + tau * z`` directly. A priori,
 ``z`` is independent of ``tau``, and the weak data barely change that, so the
 sampler sees a nearly round posterior without a funnel. Both models describe
 the same distribution of ``theta``; only the coordinates differ.
@@ -37,8 +37,8 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Model, ObservedParameter, RandomParameter
-from BayesianDLL.Deterministic import Affine
 from BayesianDLL.Distributions import HalfCauchy, Normal
+from BayesianDLL.Evaluation import check_diagnostics
 
 
 y = torch.tensor([28.0, 8.0, -3.0, 7.0, -1.0, 1.0, 18.0, 12.0], dtype=torch.float64)
@@ -60,24 +60,27 @@ def non_centered_model():
         mu = RandomParameter("mu", Normal(0.0, 5.0))
         tau = RandomParameter("tau", HalfCauchy(5.0))
         z = RandomParameter("z", Normal(0.0, 1.0), shape=(n_schools,))
-        theta = Affine("theta", z, loc=mu, scale=tau)
+        theta = mu + tau * z
         ObservedParameter("y", Normal(theta, sigma), y)
-    return model
+    return model, theta.name
 
 
+nc_model, nc_theta_name = non_centered_model()
+theta_names = {"centered": "theta", "non-centered": nc_theta_name}
 settings = dict(n_samples=500, warmup_length=500, n_chains=4, progress_bar=False, seed=2, delta=0.9)
 results = {
     "centered": centered_model().sample(**settings),
-    "non-centered": non_centered_model().sample(**settings),
+    "non-centered": nc_model.sample(**settings),
 }
 
 n_draws = settings["n_samples"] * settings["n_chains"]
 for name, result in results.items():
-    summary = result.summary(include_deterministic=True)
+    summary = result.summary()
     print(f"{name:>12}: {sum(result.divergences)} divergent transitions in {n_draws} draws, "
           f"largest R-hat {summary['r_hat'].max():.3f}, smallest bulk ESS {summary['ess_bulk'].min():.0f}, "
           f"smallest tau {result['tau'].min().item():.4f}")
     print(summary.loc[["mu[0]", "tau[0]"]])
+    print(check_diagnostics(result))
 
 # %%
 # The funnel and the posterior of tau
@@ -94,7 +97,7 @@ fig, axes = plt.subplots(1, 3, figsize=(16, 4.8), layout="constrained")
 colors = {"centered": "C1", "non-centered": "C0"}
 for ax, (name, result) in zip(axes[:2], results.items()):
     log_tau = torch.log(result["tau"]).flatten()
-    theta0 = result["theta"][..., 0].flatten()
+    theta0 = result[theta_names[name]][..., 0].flatten()
     diverging = result.sample_stats["diverging"].flatten().bool()
     ax.scatter(theta0[~diverging], log_tau[~diverging], s=4, alpha=0.3, color=colors[name], label="draws")
     ax.scatter(theta0[diverging], log_tau[diverging], s=16, color="red", label=f"divergent ({int(diverging.sum())})")
@@ -126,7 +129,7 @@ positions = torch.arange(n_schools, dtype=torch.float64)
 fig, ax = plt.subplots(figsize=(10, 4.8), layout="constrained")
 ax.errorbar(positions - 0.25, y, yerr=sigma, fmt="x", color="black", capsize=3, label=r"reported $y_j \pm \sigma_j$")
 for offset, (name, result) in zip((0.0, 0.25), results.items()):
-    theta = result["theta"].flatten(0, 1)
+    theta = result[theta_names[name]].flatten(0, 1)
     mean = theta.mean(0)
     lower, upper = theta.quantile(torch.tensor([0.05, 0.95], dtype=torch.float64), dim=0)
     ax.errorbar(positions + offset, mean, yerr=torch.stack([mean - lower, upper - mean]), fmt="o", color=colors[name],

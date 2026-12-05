@@ -3,7 +3,7 @@ Minibatch Variational Inference
 ===============================
 
 With many observations every full-data ELBO gradient is expensive. Passing
-``batch_size=B`` to ``BBVI`` turns it into stochastic variational inference:
+``batch_size=B`` to ``bbvi`` turns it into stochastic variational inference:
 each step evaluates the likelihood on ``B`` randomly chosen observations and
 multiplies it by ``N / B``, which keeps the ELBO and its gradient unbiased.
 The subsampled plate must take its size from a ``Data`` node
@@ -33,9 +33,8 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Linear
 from BayesianDLL.Distributions import Normal
-from BayesianDLL.Variational import BBVI
+from BayesianDLL.Variational import bbvi
 
 
 torch.manual_seed(0)
@@ -49,7 +48,7 @@ with Model() as model:
     slope = RandomParameter("slope", Normal(0.0, 5.0))
     x_data = Data("x", x)
     with plate("observations", x_data):
-        line = Linear("line", x_data, coefficients=slope, intercept=intercept)
+        line = intercept + slope * x_data
         ObservedParameter("y", Normal(line, noise), y)
 
 # Exact Gaussian posterior of (intercept, slope): known noise and Normal priors.
@@ -71,7 +70,7 @@ for label, size in (("minibatch (B = 1000)", batch_size), ("full batch", None)):
     torch.manual_seed(1)
     guide = Guide(model, default_family="mean_field")
     start = time.perf_counter()
-    history = BBVI(model, guide, n_samples=4, epochs=2500, lr=0.02, lrd=0.998, batch_size=size,
+    history = bbvi(model, guide, n_samples=4, epochs=2500, lr=0.02, lrd=0.998, batch_size=size,
                    callback_frequency=10, verbose=False)
     seconds = time.perf_counter() - start
     runs[label] = (guide, history, seconds)

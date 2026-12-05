@@ -107,7 +107,7 @@ grid = torch.linspace(0.0, 14.0, 280, dtype=torch.float64)
 bands = {}
 for name, model in models.items():
     start = time.perf_counter()
-    result = model.find_MAP(lr=0.05, epochs=300, verbose=False)
+    result = model.find_map(lr=0.05, epochs=300, verbose=False)
     elapsed = time.perf_counter() - start
     model.data["x"].set_value(grid)
     draws = model.predict(result.mode(), samples_per_step=300)["f"].reshape(-1, grid.numel()) + y_mean

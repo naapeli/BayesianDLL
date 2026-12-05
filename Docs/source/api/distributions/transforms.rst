@@ -1,13 +1,12 @@
 Transforms and State Spaces
 ============================
 
-Bijective mappings between constrained parameter spaces and unconstrained Euclidean space,
-along with state space specifications and validity checks.
+Bijective mappings between constrained and unconstrained spaces, along with parameter state spaces.
 
 Transforms
 ----------
 
-.. currentmodule:: BayesianDLL.Distributions
+.. currentmodule:: BayesianDLL.Distributions.Transforms
 
 .. autoclass:: Transform
    :members:
@@ -37,11 +36,19 @@ Transforms
    :members:
    :show-inheritance:
 
+.. autoclass:: ChainTransform
+   :members:
+   :show-inheritance:
+
 .. autoclass:: PositiveDefiniteTransform
    :members:
    :show-inheritance:
 
 .. autoclass:: OrderedTransform
+   :members:
+   :show-inheritance:
+
+.. autoclass:: SumToZeroTransform
    :members:
    :show-inheritance:
 
@@ -103,5 +110,9 @@ State Spaces
    :show-inheritance:
 
 .. autoclass:: ContinuousOrdered
+   :members:
+   :show-inheritance:
+
+.. autoclass:: ContinuousSumToZero
    :members:
    :show-inheritance:

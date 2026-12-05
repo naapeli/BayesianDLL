@@ -14,8 +14,8 @@ mean function), like any other parameter. That covers
 * **uncertain inputs**: measured inputs with a prior centred on the
   measurement, ``RandomParameter("x", Normal(x_measured, error))``;
 * **input warping**: inputs computed from fixed data by deterministic
-  blocks, e.g. ``Affine("x", Data("t", t), loc, scale)`` or a monotone
-  warp, so that a stationary kernel fits non-stationary data.
+  expressions, e.g. ``Data("t", t) * scale + loc`` or a monotone
+  warp (see also ``WarpedKernel``), so that a stationary kernel fits non-stationary data.
 
 This example is a GPLVM. 200 points lie on a closed curve in 8 dimensions:
 each output dimension is a different smooth function of an angle
@@ -32,7 +32,7 @@ given to the model. We infer a 2-D latent coordinate ``x_i`` per point
   stays a lower bound on the marginal likelihood as ``Z`` moves.
 
 ``X``, ``Z``, the signal variance and the noise are fitted jointly by a MAP
-estimate (``find_MAP``), starting ``X`` from PCA. The latent space is only
+estimate (``find_map``), starting ``X`` from PCA. The latent space is only
 identified up to rotation, reflection and smooth deformation, so success
 means that the learned coordinates trace a closed loop in the order of
 ``t``.
@@ -122,7 +122,7 @@ with Model() as model:
 
 start = time.perf_counter()
 bound_before = gp.log_pdf(y).item()
-model.find_MAP(lr=0.01, epochs=1500, verbose=False)
+model.find_map(lr=0.01, epochs=1500, verbose=False)
 elapsed = time.perf_counter() - start
 x_learned = model.params["x"].constrained_value.clone()
 z_learned = model.params["z"].constrained_value.clone()

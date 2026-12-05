@@ -871,6 +871,16 @@ class ExactGP(_GPDistribution):
     (:math:`\mathcal{N}(\mathbf{m}, \mathbf{Q}_{nn} + \sigma^2 \mathbf{I})`) or
     ``"fitc"`` (with the diagonal correction :math:`\mathrm{diag}(\mathbf{K}_{nn} - \mathbf{Q}_{nn})`).
 
+    With ``warp`` (e.g. :class:`~BayesianDLL.GP.KumaraswamyWarp`), ``kernel`` is
+    wrapped in :class:`~BayesianDLL.GP.WarpedKernel` so stationary kernels can
+    model non-stationary signals.
+
+    With ``observe_derivatives=True`` (or when ``grad_inputs``,
+    ``grad_noise_variance``, or ``observe_values=False`` is given), the GP
+    jointly models function values :math:`f(X_f)` and partial derivatives
+    :math:`\nabla f(X_g)` using exact hand-derived covariance blocks
+    :math:`(\mathbf{K}_{ff}, \mathbf{K}_{f\nabla}, \mathbf{K}_{\nabla f}, \mathbf{K}_{\nabla\nabla})`.
+
     Parameters
     ----------
     name : str
@@ -898,6 +908,24 @@ class ExactGP(_GPDistribution):
     n_outputs : int, optional
         Number of independent outputs sharing :math:`X`, :math:`Z`, the kernel, mean and
         noise (with ``inducing_points``); the observations then have shape ``(n_outputs, N)``.
+    warp : InputWarp, optional
+        Monotonic input warp (e.g. :class:`~BayesianDLL.GP.KumaraswamyWarp`).
+        Wraps ``kernel`` in :class:`~BayesianDLL.GP.WarpedKernel`, inferring
+        ``warp.bounds`` from ``inputs`` when ``warp.bounds is None``.
+    observe_derivatives : bool, default False
+        If ``True``, condition on partial derivatives :math:`\nabla f` alongside
+        (or instead of) function values. Automatically enabled when
+        ``grad_inputs``, ``grad_noise_variance``, or ``observe_values=False`` is given.
+    observe_values : bool, default True
+        Used with derivative observations: when ``False``, condition on
+        derivatives only (observation shape ``(N_g, D)``).
+    grad_inputs : Data or Parameter or torch.Tensor, optional
+        Separate locations :math:`X_g` of shape ``(N_g, D)`` for derivative
+        observations. When ``None``, derivatives are observed at ``inputs`` and
+        observations have shape ``(N, 1 + D)``.
+    grad_noise_variance : float or torch.Tensor or Data or Parameter, optional
+        Observation noise variance :math:`\sigma_\nabla^2 > 0` for partial
+        derivatives. If ``None``, shares ``noise_variance``.
 
     Notes
     -----
@@ -914,10 +942,26 @@ class ExactGP(_GPDistribution):
     """
 
     def __new__(cls, *args, **kwargs):
-        # ExactGP(...) builds the dense or the inducing-point variant; both are ExactGP instances.
+        # ExactGP(...) builds the dense, inducing-point, or derivative variant; all are ExactGP instances.
         if cls is ExactGP:
             arguments = ExactGP.__signature__.bind(*args, **kwargs).arguments
-            cls = _DenseExactGP if arguments.get("inducing_points") is None else _SparseExactGP
+            sparse = arguments.get("inducing_points") is not None
+            derivatives = (
+                bool(arguments.get("observe_derivatives", False))
+                or arguments.get("grad_inputs") is not None
+                or arguments.get("grad_noise_variance") is not None
+                or (arguments.get("observe_values", True) is False)
+            )
+            if sparse and derivatives:
+                raise ValueError("ExactGP cannot combine inducing_points with derivative observations.")
+            if derivatives:
+                if arguments.get("method") is not None or arguments.get("n_outputs") is not None:
+                    raise ValueError("ExactGP method and n_outputs need inducing_points.")
+                from ._derivative_gp import _DerivativeExactGP
+
+                cls = _DerivativeExactGP
+            else:
+                cls = _SparseExactGP if sparse else _DenseExactGP
         return super().__new__(cls)
 
     def __init__(
@@ -931,12 +975,26 @@ class ExactGP(_GPDistribution):
         inducing_points=None,
         method=None,
         n_outputs=None,
+        warp=None,
+        observe_derivatives=False,
+        observe_values=True,
+        grad_inputs=None,
+        grad_noise_variance=None,
     ):
         super().__init__()
         if not isinstance(kernel, Kernel):
             raise TypeError("kernel must be an instance of BayesianDLL.GP.Kernel.")
         if not _is_named(inputs):
             raise TypeError("inputs must be a named Data or model parameter node.")
+        if warp is not None:
+            from ._warped import InputWarp, WarpedKernel
+
+            if not isinstance(warp, InputWarp):
+                raise TypeError("warp must be an instance of BayesianDLL.GP.InputWarp.")
+            warp._bind_inputs(inputs)
+            kernel = WarpedKernel(kernel, warp)
+        self.warp = warp
+        self.observe_derivatives = False
         self.name = name
         self.inputs = inputs
         self.kernel = kernel
@@ -944,14 +1002,17 @@ class ExactGP(_GPDistribution):
         self.jitter = jitter
 
         self.add_dependency(inputs)
-        self._init_variant(inducing_points, method, n_outputs)
+        self._init_variant(inducing_points, method, n_outputs, observe_values, grad_inputs, grad_noise_variance)
         self._register_kernel(kernel)
         self.add_dependency(noise_variance)
         self._register_mean(mean, self._description)
-        _noise_view(self._training_noise_value(), tuple(self.event_shape), self._description)
+        self._validate_noise()
 
-    def _init_variant(self, inducing_points, method, n_outputs):
+    def _init_variant(self, inducing_points, method, n_outputs, observe_values, grad_inputs, grad_noise_variance):
         raise NotImplementedError
+
+    def _validate_noise(self):
+        _noise_view(self._training_noise_value(), tuple(self.event_shape), self._description)
 
     def _named_parameter_values(self):
         values = {}
@@ -975,6 +1036,80 @@ class ExactGP(_GPDistribution):
             trace[self.noise_variance.name] = value.reshape(1, 1, *value.shape)
         return trace
 
+    def _normalize_trace(self, trace_or_params):
+        from ..Variational._MAP import MAPResult
+
+        if trace_or_params is None:
+            if self.owner_model is not None:
+                return self.owner_model.point_trace()
+            return self._current_trace()
+        if isinstance(trace_or_params, MAPResult):
+            mode = trace_or_params.mode()
+            return {
+                name: torch.as_tensor(val).reshape(1, 1, *torch.as_tensor(val).shape)
+                for name, val in mode.items()
+            }
+        if not hasattr(trace_or_params, "__getitem__") or not hasattr(trace_or_params, "keys"):
+            raise TypeError("trace must be a SamplingResult, MAPResult, mapping, or None.")
+        if hasattr(trace_or_params, "trace") and hasattr(trace_or_params, "deterministic_trace"):
+            return trace_or_params
+        values = dict(trace_or_params)
+        if not values:
+            return {"_dummy": torch.zeros((1, 1, 1))}
+        return values
+
+    def predictive(
+        self,
+        trace_or_params,
+        observed_values,
+        inputs,
+        n_samples=1,
+        include_derivatives=None,
+        observation_noise=None,
+        grad_observation_noise=None,
+        return_moments=False,
+    ):
+        r"""Sample or compute posterior predictive distributions at ``inputs``.
+
+        Parameters
+        ----------
+        trace_or_params : SamplingResult, MAPResult, dict, or None
+            Posterior draws or point parameter values (``None`` uses current values).
+        observed_values : torch.Tensor or Data
+            Training observations matching the GP's observation shape.
+        inputs : torch.Tensor or Data
+            Test input locations :math:`X^*` of shape ``(N*, D)`` or ``(N*,)``.
+        n_samples : int, default 1
+            Number of posterior draws per parameter draw (ignored when ``return_moments=True``).
+        include_derivatives : bool, optional
+            For derivative GPs, defaults to ``True`` to predict both :math:`f(X^*)`
+            and :math:`\nabla f(X^*)` with shape ``(n_draws, n_samples, N*, 1 + D)``;
+            set ``False`` to predict :math:`f(X^*)` only.
+        observation_noise : float or torch.Tensor, optional
+            Extra observation noise variance added to function value predictions.
+        grad_observation_noise : float or torch.Tensor, optional
+            Extra observation noise variance added to derivative predictions.
+        return_moments : bool, default False
+            If ``True`` (supported with derivative observations), return
+            ``(means, covariances)`` stacked across parameter draws instead of sampling.
+
+        Returns
+        -------
+        torch.Tensor or tuple of torch.Tensor
+            Posterior predictive draws (or ``(means, covariances)`` when
+            ``return_moments=True``).
+        """
+        if include_derivatives:
+            raise ValueError("include_derivatives=True requires an ExactGP with derivative observations.")
+        if grad_observation_noise is not None:
+            raise ValueError("grad_observation_noise requires an ExactGP with derivative observations.")
+        if return_moments:
+            raise NotImplementedError("return_moments=True is currently supported for ExactGP with derivative observations.")
+        trace = self._normalize_trace(trace_or_params)
+        return _exact_gp_predictive(
+            self, trace, observed_values, inputs, n_samples=n_samples, observation_noise=observation_noise
+        )
+
     def _posterior_latent(self, n_samples):
         """Posterior draws of the latent function at the current inputs given the training data."""
         return self._predict(self._current_trace(), self._training_observed_data, _input_value(self.inputs), n_samples)[0]
@@ -985,7 +1120,7 @@ class _DenseExactGP(ExactGP):
 
     _description = "Exact GP"
 
-    def _init_variant(self, inducing_points, method, n_outputs):
+    def _init_variant(self, inducing_points, method, n_outputs, observe_values, grad_inputs, grad_noise_variance):
         if method is not None or n_outputs is not None:
             raise ValueError("ExactGP method and n_outputs need inducing_points.")
 
@@ -1101,7 +1236,7 @@ class _SparseExactGP(ExactGP):
 
     _description = "Sparse GP"
 
-    def _init_variant(self, inducing_points, method, n_outputs):
+    def _init_variant(self, inducing_points, method, n_outputs, observe_values, grad_inputs, grad_noise_variance):
         method = "vfe" if method is None else str(method).lower()
         if method not in _SPARSE_METHODS:
             raise ValueError(f"ExactGP method must be one of {_SPARSE_METHODS}; got {method!r}.")

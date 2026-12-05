@@ -7,11 +7,11 @@ import torch
 
 from BayesianDLL import (
     Data, DeterministicParameter, Guide, Model, ObservedParameter,
-    RandomParameter, laplace_approximation, plate,
+    RandomParameter, laplace, plate,
 )
 from BayesianDLL.Distributions import Bernoulli, Beta, HalfNormal, Normal
 from BayesianDLL.Samplers import SamplingResult
-from BayesianDLL.Variational import BBVI, elbo
+from BayesianDLL.Variational import bbvi, elbo
 
 
 def _two_latent_model():
@@ -43,7 +43,7 @@ def test_default_group_gradients_match_autograd(family):
 
 def test_mean_field_guide_recovers_conjugate_posterior(normal_model):
     guide = Guide(normal_model, default_family="mean_field")
-    BBVI(normal_model, guide, n_samples=8, epochs=800, lr=0.03, verbose=False)
+    bbvi(normal_model, guide, n_samples=8, epochs=800, lr=0.03, verbose=False)
     group = guide.groups[0]
     assert group.locs["mean"].value.item() == pytest.approx(1.6, abs=0.05)
     assert group.scales["mean"].value.item() == pytest.approx(math.sqrt(4 / 13), rel=0.15)
@@ -75,7 +75,7 @@ def test_full_rank_guide_captures_posterior_correlation():
     mean = covariance @ design.T @ y / 0.09
 
     guide = Guide(model, default_family="full_rank")
-    BBVI(model, guide, n_samples=8, epochs=2500, lr=0.02, verbose=False)
+    bbvi(model, guide, n_samples=8, epochs=2500, lr=0.02, verbose=False)
     group = guide.groups[0]
     fitted = guide.moments().matrix
     torch.testing.assert_close(group.loc, mean, atol=0.05, rtol=0)
@@ -96,11 +96,11 @@ def test_default_groups_reject_discrete_latents():
         with pytest.raises(ValueError, match="marginaliz"):
             Guide(model, default_family=family).validate()
     with pytest.raises(ValueError, match="marginaliz"):
-        laplace_approximation(model)
+        laplace(model)
 
 
 def test_laplace_is_exact_for_conjugate_normal(normal_model):
-    approximation = laplace_approximation(normal_model, map_epochs=50)
+    approximation = laplace(normal_model, epochs=50)
     torch.testing.assert_close(approximation.mean, torch.tensor([1.6]), atol=1e-8, rtol=0)
     torch.testing.assert_close(approximation.cov, torch.tensor([[4 / 13]]), atol=1e-6, rtol=0)
     y = torch.tensor([1.0, 2.0, 2.2])
@@ -121,7 +121,7 @@ def test_laplace_is_approximately_right_for_beta_bernoulli():
         p = RandomParameter("p", Beta(a, b))
         with plate("data", len(data)):
             ObservedParameter("y", Bernoulli(p), data)
-    approximation = laplace_approximation(model, map_epochs=200, lr=0.05)
+    approximation = laplace(model, epochs=200, lr=0.05)
     k, n = data.sum().item(), len(data)
     # In the logit space the mode of p is (a + k) / (a + b + n).
     p_mode = torch.sigmoid(approximation.mean).item()
@@ -138,7 +138,9 @@ def test_laplace_warns_when_negative_hessian_is_not_positive_definite():
         RandomParameter("x", Normal(0.0, 1.0))
     model.joint_grad_log_prob = lambda names=None, nodes=None: {"x": model.params["x"].unconstrained_value.clone()}
     with pytest.warns(UserWarning, match="not positive definite"):
-        laplace_approximation(model, map_epochs=0, newton_steps=0)
+        laplace(model, epochs=0, newton_steps=0)
+    with pytest.warns(UserWarning, match="not positive"):
+        laplace(model, epochs=0, newton_steps=0, family="mean_field")
 
 
 @pytest.mark.integration
@@ -170,7 +172,7 @@ def test_minibatch_bbvi_matches_full_batch_optimum():
 
     model = build()
     guide = Guide(model, default_family="mean_field")
-    BBVI(model, guide, n_samples=4, epochs=1500, lr=0.01, lrd=0.999, batch_size=batch, verbose=False)
+    bbvi(model, guide, n_samples=4, epochs=1500, lr=0.01, lrd=0.999, batch_size=batch, verbose=False)
     torch.testing.assert_close(guide.groups[0].loc, mean, atol=0.03, rtol=0)
     torch.testing.assert_close(guide.groups[0].scale, scales, atol=0.01, rtol=0)
     # The data are restored after every minibatch.
@@ -181,7 +183,7 @@ def test_minibatch_bbvi_matches_full_batch_optimum():
 def test_minibatch_requires_data_plate(normal_model):
     guide = Guide(normal_model, default_family="mean_field")
     with pytest.raises(ValueError, match="plate"):
-        BBVI(normal_model, guide, epochs=1, batch_size=2, verbose=False)
+        bbvi(normal_model, guide, epochs=1, batch_size=2, verbose=False)
 
 
 def test_minibatch_scales_likelihood():

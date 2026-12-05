@@ -27,8 +27,8 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Linear
 from BayesianDLL.Distributions import Censored, HalfNormal, Normal
+from BayesianDLL.Evaluation import check_diagnostics
 
 torch.manual_seed(5)
 
@@ -59,7 +59,7 @@ def build(censoring):
         alpha = RandomParameter("alpha", Normal(0.0, 5.0))
         beta = RandomParameter("beta", Normal(0.0, 5.0))
         sigma = RandomParameter("sigma", HalfNormal(3.0))
-        mu = Linear("mu", inputs, coefficients=beta, intercept=alpha)
+        mu = inputs * beta + alpha
         likelihood = Censored(Normal(mu, sigma), low=limit) if censoring else Normal(mu, sigma)
         with plate("observations", inputs):
             ObservedParameter("y", likelihood, y)
@@ -74,7 +74,7 @@ for label, censoring in (("censored", True), ("naive", False)):
     summary = fits[label].summary()
     print(f"\n{label} model")
     print(summary.to_string())
-    print(f"sampling: {elapsed:.1f} s, divergences: {sum(fits[label].divergences)}, max R-hat: {summary['r_hat'].max():.3f}")
+    print(f"sampling: {elapsed:.1f} s, {check_diagnostics(fits[label])}")
 print(f"\ntrue values: alpha = {truth_alpha:.3f} (latent mean at the average x), beta = {beta_true}, sigma = {sigma_true}")
 
 # %%

@@ -7,7 +7,7 @@ from ._guide import BaseGuide
 
 
 def _kl_schedule(kl_annealing):
-    """``epoch -> KL weight`` for :func:`BBVI`, or ``None`` without annealing."""
+    """``epoch -> KL weight`` for :func:`bbvi`, or ``None`` without annealing."""
     if kl_annealing is None:
         return None
     if callable(kl_annealing):
@@ -31,7 +31,7 @@ def _kl_schedule(kl_annealing):
     return lambda epoch: min(1.0, epoch / warmup)
 
 
-def BBVI(model: Model, guide, n_samples=1, epochs=100, lr=1e-2, betas=(0.9, 0.999), clip_norm=10.0, lrd=1.0, callback_frequency=1, verbose=True, batch_size=None, subsample_plate=None, kl_annealing=None):
+def bbvi(model: Model, guide, n_samples=1, epochs=100, lr=1e-2, betas=(0.9, 0.999), clip_norm=10.0, lrd=1.0, callback_frequency=1, verbose=True, batch_size=None, subsample_plate=None, kl_annealing=None):
     """Black-box variational inference with a hand-written, clipped Adam optimiser.
 
     The ELBO gradient uses the reparameterisation trick for guide
@@ -40,8 +40,8 @@ def BBVI(model: Model, guide, n_samples=1, epochs=100, lr=1e-2, betas=(0.9, 0.99
 
     Args:
         model: the model.
-        guide: a :class:`Guide` bound to ``model`` (Gaussian groups and/or
-            hand-written entries).
+        guide: a :class:`BaseGuide` bound to ``model`` (a :class:`Guide` or a
+            :class:`LaplaceApproximation`).
         n_samples: Monte Carlo samples per ELBO estimate.
         epochs: number of optimisation steps.
         lr: learning rate.
@@ -87,7 +87,7 @@ def BBVI(model: Model, guide, n_samples=1, epochs=100, lr=1e-2, betas=(0.9, 0.99
     that epoch (with minibatches, of the minibatch ELBO).
     """
     if not isinstance(guide, BaseGuide):
-        raise TypeError(f"guide must be a Guide, got {type(guide).__name__}.")
+        raise TypeError(f"guide must be a BaseGuide, got {type(guide).__name__}.")
     schedule = _kl_schedule(kl_annealing)
     guide.validate(model)
     model._capture_training_data()

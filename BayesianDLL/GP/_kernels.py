@@ -1547,3 +1547,420 @@ def _batch_kernel_input_vjp(kernel, x1, x2, cotangent, parameter_values):
         raise NotImplementedError("Input gradients are not available for plain callables inside a composite kernel.")
     return torch.zeros((_batch_size(x1, cotangent), *x1.shape[1:]), dtype=x1.dtype, device=x1.device)
 
+
+def _normalize_active_dims(active_dims):
+    """Validate and normalize ``active_dims`` (``None``, ``int``, ``slice``, or sequence of ints)."""
+    if active_dims is None:
+        return None
+    if isinstance(active_dims, slice):
+        return active_dims
+    if isinstance(active_dims, bool):
+        raise TypeError("active_dims cannot be a bool.")
+    if isinstance(active_dims, int):
+        return (active_dims,)
+    if isinstance(active_dims, torch.Tensor):
+        if active_dims.ndim != 1 or active_dims.is_floating_point() or active_dims.dtype == torch.bool:
+            raise TypeError("Tensor active_dims must be a 1-D integer tensor.")
+        dims = tuple(int(d) for d in active_dims.tolist())
+    else:
+        try:
+            dims = tuple(active_dims)
+        except TypeError:
+            raise TypeError(
+                f"active_dims must be None, an int, a slice, or a sequence of ints; got {type(active_dims).__name__}."
+            ) from None
+        for d in dims:
+            if isinstance(d, bool) or not isinstance(d, int):
+                raise TypeError("active_dims entries must be integers.")
+    if len(dims) == 0:
+        raise ValueError("active_dims must contain at least one dimension.")
+    return dims
+
+
+def _select_active_dims(x, active_dims):
+    """Select active feature columns from ``x`` ``(B, N, D)``."""
+    if active_dims is None:
+        return x
+    n_features = x.shape[-1]
+    if isinstance(active_dims, slice):
+        selected = x[..., active_dims]
+        if selected.shape[-1] == 0:
+            raise ValueError(f"active_dims slice {active_dims} selects no features for {n_features} input features.")
+        return selected
+    for d in active_dims:
+        if not -n_features <= d < n_features:
+            raise ValueError(f"active_dims index {d} is out of range for {n_features} input features.")
+    return x[..., list(active_dims)]
+
+
+def _scatter_active_dims(vjp_sub, x, active_dims):
+    """Embed a sub-space VJP ``(B, N, D_sub)`` back into ``(B, N, D)`` when ``active_dims`` is set."""
+    if active_dims is None:
+        return vjp_sub
+    out = torch.zeros((*vjp_sub.shape[:-1], x.shape[-1]), dtype=vjp_sub.dtype, device=vjp_sub.device)
+    if isinstance(active_dims, slice):
+        out[..., active_dims] = vjp_sub
+    else:
+        n_features = x.shape[-1]
+        index = torch.tensor([d % n_features for d in active_dims], dtype=torch.long, device=vjp_sub.device)
+        out.index_add_(-1, index, vjp_sub)
+    return out
+
+
+class Polynomial(Kernel):
+    r"""Polynomial covariance kernel.
+
+    .. math::
+
+        k(\mathbf{x}_1, \mathbf{x}_2) = v \left(\mathbf{x}_1^\top \mathbf{x}_2 + c\right)^d
+
+    Parameters
+    ----------
+    degree : int, default 2
+        Polynomial degree :math:`d \ge 1`.
+    variance : float or torch.Tensor or Parameter, default 1.0
+        Output variance scaling factor :math:`v > 0`.
+    offset : float or torch.Tensor or Parameter, default 1.0
+        Scalar bias/offset :math:`c \ge 0`.
+    active_dims : int, slice, or sequence of int, optional
+        Subset of input feature indices to operate on. If ``None``, uses all features.
+    """
+
+    def __init__(self, degree=2, variance=1.0, offset=1.0, active_dims=None):
+        if isinstance(degree, bool) or not isinstance(degree, int) or degree < 1:
+            raise ValueError(f"Polynomial degree must be an integer >= 1; got {degree!r}.")
+        super().__init__(variance, offset)
+        self.degree = degree
+        self.variance = variance
+        self.offset = offset
+        self.active_dims = _normalize_active_dims(active_dims)
+
+    def _geometry(self, x1, x2, parameter_values):
+        x1_sub = _select_active_dims(x1, self.active_dims)
+        x2_sub = _select_active_dims(x2, self.active_dims)
+        variance = _bscalar(self.variance, parameter_values, x1_sub, "variance", "Polynomial")
+        offset = _bscalar(self.offset, parameter_values, x1_sub, "offset", "Polynomial")
+        inner = x1_sub @ x2_sub.transpose(-2, -1) + offset.reshape(-1, 1, 1)
+        return variance, offset, x1_sub, x2_sub, inner
+
+    def _power_minus_one(self, value):
+        return torch.ones_like(value) if self.degree == 1 else value.pow(self.degree - 1)
+
+    def batch_evaluate(self, x1, x2, parameter_values):
+        variance, _, _, _, inner = self._geometry(x1, x2, parameter_values)
+        return variance.reshape(-1, 1, 1) * inner.pow(self.degree)
+
+    def batch_derivatives(self, x1, x2, parameter_values):
+        variance, _, _, _, inner = self._geometry(x1, x2, parameter_values)
+        derivatives = {}
+        if _is_named(self.variance):
+            _accumulate_derivative(derivatives, self.variance.name, _scalar_derivative(inner.pow(self.degree)))
+        if _is_named(self.offset):
+            offset_deriv = variance.reshape(-1, 1, 1) * self.degree * self._power_minus_one(inner)
+            _accumulate_derivative(derivatives, self.offset.name, _scalar_derivative(offset_deriv))
+        return derivatives
+
+    def batch_diag(self, x, parameter_values, chunk_size=256):
+        x_sub = _select_active_dims(x, self.active_dims)
+        variance = _bscalar(self.variance, parameter_values, x_sub, "variance", "Polynomial")
+        offset = _bscalar(self.offset, parameter_values, x_sub, "offset", "Polynomial")
+        diag_inner = x_sub.square().sum(dim=-1) + offset.reshape(-1, 1)
+        return variance.reshape(-1, 1) * diag_inner.pow(self.degree)
+
+    def batch_diag_derivatives(self, x, parameter_values, chunk_size=256):
+        x_sub = _select_active_dims(x, self.active_dims)
+        variance = _bscalar(self.variance, parameter_values, x_sub, "variance", "Polynomial")
+        offset = _bscalar(self.offset, parameter_values, x_sub, "offset", "Polynomial")
+        diag_inner = x_sub.square().sum(dim=-1) + offset.reshape(-1, 1)
+        derivatives = {}
+        if _is_named(self.variance):
+            _accumulate_derivative(derivatives, self.variance.name, diag_inner.pow(self.degree).unsqueeze(1))
+        if _is_named(self.offset):
+            offset_deriv = variance.reshape(-1, 1) * self.degree * self._power_minus_one(diag_inner)
+            _accumulate_derivative(derivatives, self.offset.name, offset_deriv.unsqueeze(1))
+        return derivatives
+
+    def batch_input_vjp(self, x1, x2, cotangent, parameter_values):
+        variance, _, _, x2_sub, inner = self._geometry(x1, x2, parameter_values)
+        weights = variance.reshape(-1, 1, 1) * self.degree * cotangent * self._power_minus_one(inner)
+        return _scatter_active_dims(weights @ x2_sub, x1, self.active_dims)
+
+    def batch_diag_input_vjp(self, x, cotangent, parameter_values, chunk_size=256):
+        x_sub = _select_active_dims(x, self.active_dims)
+        variance = _bscalar(self.variance, parameter_values, x_sub, "variance", "Polynomial")
+        offset = _bscalar(self.offset, parameter_values, x_sub, "offset", "Polynomial")
+        diag_inner = x_sub.square().sum(dim=-1) + offset.reshape(-1, 1)
+        scale = 2.0 * variance.reshape(-1, 1) * self.degree * cotangent * self._power_minus_one(diag_inner)
+        return _scatter_active_dims(scale.unsqueeze(-1) * x_sub, x, self.active_dims)
+
+
+class Cosine(_StationaryDiagonal, Kernel):
+    r"""Cosine stationary covariance kernel.
+
+    .. math::
+
+        k(\mathbf{x}_1, \mathbf{x}_2) = v \prod_{d} \cos\left(\frac{x_{1d} - x_{2d}}{l_d}\right)
+
+    In 1-D this equals :math:`v \cos(|x_1 - x_2| / l)`; taking the product over
+    active features preserves positive semidefiniteness in all dimensions
+    :math:`D \ge 1` while supporting scalar and ARD lengthscales.
+
+    Parameters
+    ----------
+    lengthscale : float or torch.Tensor or Parameter, default 1.0
+        Lengthscale parameter :math:`l > 0`, scalar or ARD vector of shape ``(D_active,)``.
+    variance : float or torch.Tensor or Parameter, default 1.0
+        Output variance :math:`v > 0`.
+    active_dims : int, slice, or sequence of int, optional
+        Subset of input feature indices to operate on. If ``None``, uses all features.
+    """
+
+    def __init__(self, lengthscale=1.0, variance=1.0, active_dims=None):
+        super().__init__(lengthscale, variance)
+        self.lengthscale = lengthscale
+        self.variance = variance
+        self.active_dims = _normalize_active_dims(active_dims)
+
+    def _geometry(self, x1, x2, parameter_values):
+        x1_sub = _select_active_dims(x1, self.active_dims)
+        x2_sub = _select_active_dims(x2, self.active_dims)
+        value, lengthscale = _blengthscale(self.lengthscale, parameter_values, x1_sub, "Cosine")
+        variance = _bscalar(self.variance, parameter_values, x1_sub, "variance", "Cosine")
+        tau = _differences(x1_sub, x2_sub)
+        l_view = _view(lengthscale, 4)
+        phase = tau / l_view
+        cosines = torch.cos(phase)
+        product = cosines.prod(dim=-1)
+        covariance = variance.reshape(-1, 1, 1) * product
+        return value, lengthscale, l_view, variance, phase, cosines, product, covariance
+
+    def batch_evaluate(self, x1, x2, parameter_values):
+        return self._geometry(x1, x2, parameter_values)[-1]
+
+    def batch_derivatives(self, x1, x2, parameter_values):
+        value, _, l_view, variance, phase, cosines, product, _ = self._geometry(x1, x2, parameter_values)
+        derivatives = {}
+        if _is_named(self.lengthscale):
+            per_feature = variance.reshape(-1, 1, 1, 1) * _prod_except(cosines) * torch.sin(phase) * (phase / l_view)
+            _accumulate_derivative(derivatives, self.lengthscale.name, _lengthscale_derivative(value, per_feature))
+        if _is_named(self.variance):
+            _accumulate_derivative(derivatives, self.variance.name, _scalar_derivative(product))
+        return derivatives
+
+    def batch_input_vjp(self, x1, x2, cotangent, parameter_values):
+        _, _, l_view, variance, phase, cosines, _, _ = self._geometry(x1, x2, parameter_values)
+        per_feature = -variance.reshape(-1, 1, 1, 1) * _prod_except(cosines) * torch.sin(phase) / l_view
+        vjp_sub = (cotangent.unsqueeze(-1) * per_feature).sum(dim=-2)
+        return _scatter_active_dims(vjp_sub, x1, self.active_dims)
+
+
+class ArcCosine(Kernel):
+    r"""Arc-cosine neural network covariance kernel (Cho & Saul, 2009).
+
+    With augmented weighted inner products
+    :math:`u(\mathbf{x}_1, \mathbf{x}_2) = \sum_d w_d x_{1d} x_{2d} + \sigma_b^2`
+    and angle
+    :math:`\theta = \arccos\!\left(\frac{u(\mathbf{x}_1, \mathbf{x}_2)}{\sqrt{u(\mathbf{x}_1, \mathbf{x}_1) u(\mathbf{x}_2, \mathbf{x}_2)}}\right) \in [0, \pi]`:
+
+    .. math::
+
+        k_n(\mathbf{x}_1, \mathbf{x}_2) = \frac{v}{\pi} \left(u(\mathbf{x}_1, \mathbf{x}_1)\, u(\mathbf{x}_2, \mathbf{x}_2)\right)^{n/2} J_n(\theta)
+
+    for order :math:`n \in \{0, 1, 2\}`:
+
+    * :math:`J_0(\theta) = \pi - \theta` (step activation),
+    * :math:`J_1(\theta) = \sin\theta + (\pi - \theta)\cos\theta` (ReLU activation),
+    * :math:`J_2(\theta) = 3\sin\theta\cos\theta + (\pi - \theta)(1 + 2\cos^2\theta)` (squared-ReLU activation).
+
+    Parameters
+    ----------
+    order : {0, 1, 2}, default 0
+        Order :math:`n` of the arc-cosine kernel.
+    variance : float or torch.Tensor or Parameter, default 1.0
+        Output variance :math:`v > 0`.
+    weight_variance : float or torch.Tensor or Parameter, default 1.0
+        Input weight variance :math:`w > 0`, scalar or ARD vector of shape ``(D_active,)``.
+    bias_variance : float or torch.Tensor or Parameter, default 1.0
+        Scalar bias variance :math:`\sigma_b^2 \ge 0`.
+    active_dims : int, slice, or sequence of int, optional
+        Subset of input feature indices to operate on. If ``None``, uses all features.
+    """
+
+    def __init__(self, order=0, variance=1.0, weight_variance=1.0, bias_variance=1.0, active_dims=None):
+        if isinstance(order, bool) or not isinstance(order, int) or order not in (0, 1, 2):
+            raise ValueError(f"ArcCosine order must be 0, 1, or 2; got {order!r}.")
+        super().__init__(variance, weight_variance, bias_variance)
+        self.order = order
+        self.variance = variance
+        self.weight_variance = weight_variance
+        self.bias_variance = bias_variance
+        self.active_dims = _normalize_active_dims(active_dims)
+
+    def _weight_variance(self, parameter_values, x_sub):
+        value = _bparam(self.weight_variance, parameter_values, x_sub)
+        flat = value.reshape(value.shape[0], -1)
+        if flat.shape[1] not in (1, x_sub.shape[-1]):
+            raise ValueError(
+                f"ArcCosine weight_variance must be scalar or have one value per feature; "
+                f"got {flat.shape[1]} values for {x_sub.shape[-1]} features."
+            )
+        return value, flat
+
+    def _geometry(self, x1, x2, parameter_values):
+        x1_sub = _select_active_dims(x1, self.active_dims)
+        x2_sub = _select_active_dims(x2, self.active_dims)
+        variance = _bscalar(self.variance, parameter_values, x1_sub, "variance", "ArcCosine")
+        w_value, w_flat = self._weight_variance(parameter_values, x1_sub)
+        bias_var = _bscalar(self.bias_variance, parameter_values, x1_sub, "bias_variance", "ArcCosine")
+        w_view = w_flat.unsqueeze(-2)
+        b_view = bias_var.reshape(-1, 1, 1)
+        u11 = (x1_sub.square() * w_view).sum(dim=-1, keepdim=True) + b_view  # (B, N, 1)
+        u22 = (x2_sub.square() * w_view).sum(dim=-1).unsqueeze(-2) + b_view  # (B, 1, M)
+        u12 = (x1_sub * w_view) @ x2_sub.transpose(-2, -1) + b_view  # (B, N, M)
+        prod = u11 * u22
+        norm_prod = torch.sqrt(prod.clamp_min(0.0))
+        positive_norm = norm_prod > 0
+        safe_norm = torch.where(positive_norm, norm_prod, torch.ones_like(norm_prod))
+        cos_theta = torch.where(positive_norm, u12 / safe_norm, torch.ones_like(u12)).clamp(-1.0, 1.0)
+        theta = torch.acos(cos_theta)
+        sin_theta = torch.sin(theta)
+        pi_minus_theta = math.pi - theta
+        if self.order == 0:
+            j = pi_minus_theta
+            both_zero = (u11 <= 0) & (u22 <= 0)
+            unit_cov = torch.where(
+                positive_norm,
+                j / math.pi,
+                torch.where(both_zero, torch.ones_like(j), torch.zeros_like(j)),
+            )
+        elif self.order == 1:
+            j = sin_theta + pi_minus_theta * cos_theta
+            unit_cov = norm_prod * (j / math.pi)
+        else:
+            j = 3.0 * sin_theta * cos_theta + pi_minus_theta * (1.0 + 2.0 * cos_theta.square())
+            unit_cov = prod * (j / math.pi)
+        return {
+            "x1_sub": x1_sub, "x2_sub": x2_sub, "variance": variance, "w_value": w_value, "w_flat": w_flat,
+            "bias_var": bias_var, "u11": u11, "u22": u22, "norm_prod": norm_prod, "safe_norm": safe_norm,
+            "positive_norm": positive_norm, "cos_theta": cos_theta, "sin_theta": sin_theta,
+            "theta": theta, "pi_minus_theta": pi_minus_theta, "unit_cov": unit_cov,
+        }
+
+    def _partials(self, parts):
+        """Return ``(∂k/∂u11, ∂k/∂u22, ∂k/∂u12)`` stably without ``0/0`` at ``θ = 0`` or ``π``."""
+        v_pi = parts["variance"].reshape(-1, 1, 1) / math.pi
+        u11, u22 = parts["u11"], parts["u22"]
+        cos_theta, sin_theta, pi_minus_theta = parts["cos_theta"], parts["sin_theta"], parts["pi_minus_theta"]
+        if self.order == 0:
+            positive_sin = sin_theta > 0
+            safe_sin = torch.where(positive_sin, sin_theta, torch.ones_like(sin_theta))
+            inv_sin = torch.where(positive_sin, 1.0 / safe_sin, torch.zeros_like(sin_theta))
+            safe_u11 = torch.where(u11 > 0, u11, torch.ones_like(u11))
+            safe_u22 = torch.where(u22 > 0, u22, torch.ones_like(u22))
+            a11 = torch.where((u11 > 0) & positive_sin, -0.5 * v_pi * cos_theta * inv_sin / safe_u11, torch.zeros_like(cos_theta))
+            a22 = torch.where((u22 > 0) & positive_sin, -0.5 * v_pi * cos_theta * inv_sin / safe_u22, torch.zeros_like(cos_theta))
+            a12 = torch.where(parts["positive_norm"] & positive_sin, v_pi * inv_sin / parts["safe_norm"], torch.zeros_like(cos_theta))
+            return a11, a22, a12
+        if self.order == 1:
+            safe_u11 = torch.where(u11 > 0, u11, torch.ones_like(u11))
+            safe_u22 = torch.where(u22 > 0, u22, torch.ones_like(u22))
+            a11 = torch.where(u11 > 0, 0.5 * v_pi * torch.sqrt((u22 / safe_u11).clamp_min(0.0)) * sin_theta, torch.zeros_like(cos_theta))
+            a22 = torch.where(u22 > 0, 0.5 * v_pi * torch.sqrt((u11 / safe_u22).clamp_min(0.0)) * sin_theta, torch.zeros_like(cos_theta))
+            a12 = v_pi * pi_minus_theta
+            return a11, a22, a12
+        a11 = v_pi * u22 * (sin_theta * cos_theta + pi_minus_theta)
+        a22 = v_pi * u11 * (sin_theta * cos_theta + pi_minus_theta)
+        a12 = 4.0 * v_pi * parts["norm_prod"] * (sin_theta + pi_minus_theta * cos_theta)
+        return a11, a22, a12
+
+    def batch_evaluate(self, x1, x2, parameter_values):
+        parts = self._geometry(x1, x2, parameter_values)
+        return parts["variance"].reshape(-1, 1, 1) * parts["unit_cov"]
+
+    def batch_derivatives(self, x1, x2, parameter_values):
+        parts = self._geometry(x1, x2, parameter_values)
+        derivatives = {}
+        if _is_named(self.variance):
+            _accumulate_derivative(derivatives, self.variance.name, _scalar_derivative(parts["unit_cov"]))
+        if _is_named(self.weight_variance) or _is_named(self.bias_variance):
+            a11, a22, a12 = self._partials(parts)
+            if _is_named(self.bias_variance):
+                _accumulate_derivative(derivatives, self.bias_variance.name, _scalar_derivative(a11 + a22 + a12))
+            if _is_named(self.weight_variance):
+                x1_sub = parts["x1_sub"].unsqueeze(-2)  # (B, N, 1, D)
+                x2_sub = parts["x2_sub"].unsqueeze(-3)  # (B, 1, M, D)
+                per_feature = a11.unsqueeze(-1) * x1_sub.square() + a22.unsqueeze(-1) * x2_sub.square() + a12.unsqueeze(-1) * (x1_sub * x2_sub)
+                _accumulate_derivative(derivatives, self.weight_variance.name, _lengthscale_derivative(parts["w_value"], per_feature))
+        return derivatives
+
+    def _diag_geometry(self, x, parameter_values):
+        x_sub = _select_active_dims(x, self.active_dims)
+        variance = _bscalar(self.variance, parameter_values, x_sub, "variance", "ArcCosine")
+        w_value, w_flat = self._weight_variance(parameter_values, x_sub)
+        bias_var = _bscalar(self.bias_variance, parameter_values, x_sub, "bias_variance", "ArcCosine")
+        u = (x_sub.square() * w_flat.unsqueeze(-2)).sum(dim=-1) + bias_var.reshape(-1, 1)
+        return x_sub, variance, w_value, w_flat, u
+
+    def batch_diag(self, x, parameter_values, chunk_size=256):
+        _, variance, _, _, u = self._diag_geometry(x, parameter_values)
+        v = variance.reshape(-1, 1)
+        if self.order == 0:
+            return v.expand(max(v.shape[0], u.shape[0]), x.shape[1])
+        if self.order == 1:
+            return v * u
+        return 3.0 * v * u.square()
+
+    def batch_diag_derivatives(self, x, parameter_values, chunk_size=256):
+        x_sub, variance, w_value, _, u = self._diag_geometry(x, parameter_values)
+        v = variance.reshape(-1, 1)
+        derivatives = {}
+        if _is_named(self.variance):
+            if self.order == 0:
+                unit = torch.ones((1, x.shape[1]), dtype=x.dtype, device=x.device)
+            elif self.order == 1:
+                unit = u
+            else:
+                unit = 3.0 * u.square()
+            _accumulate_derivative(derivatives, self.variance.name, unit.unsqueeze(1))
+        if _is_named(self.bias_variance):
+            if self.order == 0:
+                du = torch.zeros((1, x.shape[1]), dtype=x.dtype, device=x.device)
+            elif self.order == 1:
+                du = v.expand(v.shape[0], x.shape[1])
+            else:
+                du = 6.0 * v * u
+            _accumulate_derivative(derivatives, self.bias_variance.name, du.unsqueeze(1))
+        if _is_named(self.weight_variance):
+            if self.order == 0:
+                scale = torch.zeros_like(u)
+            elif self.order == 1:
+                scale = v
+            else:
+                scale = 6.0 * v * u
+            per_feature = scale.unsqueeze(-1) * x_sub.square()  # (B, N, D_sub)
+            if w_value[0].numel() == 1:
+                deriv = per_feature.sum(dim=-1).unsqueeze(1)
+            else:
+                deriv = per_feature.movedim(-1, 1).reshape(per_feature.shape[0], *w_value.shape[1:], per_feature.shape[1])
+            _accumulate_derivative(derivatives, self.weight_variance.name, deriv)
+        return derivatives
+
+    def batch_input_vjp(self, x1, x2, cotangent, parameter_values):
+        parts = self._geometry(x1, x2, parameter_values)
+        a11, _, a12 = self._partials(parts)
+        x1_sub, x2_sub, w_flat = parts["x1_sub"], parts["x2_sub"], parts["w_flat"]
+        term1 = 2.0 * (cotangent * a11).sum(dim=-1, keepdim=True) * x1_sub
+        term2 = (cotangent * a12) @ x2_sub
+        vjp_sub = w_flat.unsqueeze(-2) * (term1 + term2)
+        return _scatter_active_dims(vjp_sub, x1, self.active_dims)
+
+    def batch_diag_input_vjp(self, x, cotangent, parameter_values, chunk_size=256):
+        if self.order == 0:
+            return _zero_input_vjp(x, cotangent)
+        x_sub, variance, _, w_flat, u = self._diag_geometry(x, parameter_values)
+        v = variance.reshape(-1, 1)
+        factor = 2.0 * v if self.order == 1 else 12.0 * v * u
+        vjp_sub = (cotangent * factor).unsqueeze(-1) * w_flat.unsqueeze(-2) * x_sub
+        return _scatter_active_dims(vjp_sub, x, self.active_dims)
+
+

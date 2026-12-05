@@ -34,9 +34,9 @@ prior, and move it by gradient-based optimisation. Its hand-derived gradient
 goes through the kernel's ``input_vjp``. The workflow is
 
 1. **learn Z** (and a first estimate of everything else) with a MAP
-   estimate, ``find_MAP``;
+   estimate, ``find_map``;
 2. **compare Z** by the evidence lower bound of a full-rank variational
-   posterior (``Guide(model, default_family="full_rank")`` with ``BBVI``) over ``v`` and the
+   posterior (``Guide(model, default_family="full_rank")`` with ``bbvi``) over ``v`` and the
    hyperparameters, once with the learned and once with the random initial
    ``Z``;
 3. **sample** ``v`` and the hyperparameters with NUTS, with ``Z`` fixed at
@@ -51,7 +51,7 @@ version of this example) a Gaussian guide over
 2) and blurred the function, and NUTS over ``v``, ``Z`` and the
 hyperparameters jointly hit its maximum tree depth almost every iteration
 and did not converge (R-hat above 2). We also tried learning ``Z`` by
-maximising the ELBO (alternating ``BBVI`` steps on the guide with Adam steps
+maximising the ELBO (alternating ``bbvi`` steps on the guide with Adam steps
 on ``Z``) and fixing the hyperparameters during a first phase; neither gave a
 better ``Z`` than the joint MAP estimate used here.
 """
@@ -66,7 +66,7 @@ from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter
 from BayesianDLL.Deterministic import Exp
 from BayesianDLL.Distributions import Bernoulli, Normal
 from BayesianDLL.GP import LatentGP, RBF
-from BayesianDLL.Variational import BBVI
+from BayesianDLL.Variational import bbvi
 
 
 torch.manual_seed(0)
@@ -131,14 +131,14 @@ plt.show()
 # %%
 # Step 1: learning the inducing inputs
 # ------------------------------------
-# ``find_MAP`` maximises the log joint density over ``v``, ``Z`` and the
+# ``find_map`` maximises the log joint density over ``v``, ``Z`` and the
 # log hyperparameters with Adam. It is run in chunks of 50 steps to record
 # the objective and the path of every inducing input.
 
 map_model, map_f = build(None)
 steps, objective, paths = [0], [map_model.model_log_prob().item()], [z_start.clone()]
 for chunk in range(20):
-    map_model.find_MAP(lr=0.03, epochs=50, verbose=False)
+    map_model.find_map(lr=0.03, epochs=50, verbose=False)
     steps.append(50 * (chunk + 1))
     objective.append(map_model.model_log_prob().item())
     paths.append(map_model.params["z"].constrained_value.clone())
@@ -173,7 +173,7 @@ guides, histories, models, functions = {}, {}, {}, {}
 for label, inducing in (("random Z", z_start), ("learned Z", z_learned)):
     models[label], functions[label] = build(inducing)
     guides[label] = Guide(models[label], default_family="full_rank", init_scale=0.05)
-    histories[label] = BBVI(models[label], guides[label], n_samples=1, epochs=800, lr=0.02, lrd=0.998,
+    histories[label] = bbvi(models[label], guides[label], n_samples=1, epochs=800, lr=0.02, lrd=0.998,
                             callback_frequency=1, verbose=False)
     print(f"{label}: final ELBO {sum(histories[label][-200:]) / 200:.1f}")
 

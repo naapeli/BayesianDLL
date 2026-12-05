@@ -3,10 +3,10 @@ import copy
 
 from ._active_model._active_model import get_active_model
 from ._plate import get_active_plates
-from ._data import Data
+from ._data import Data, _OperatorMixin
 
 
-class RandomParameter:
+class RandomParameter(_OperatorMixin):
     """A latent random variable of the active model.
 
     With ``marginalize=True`` the parameter is not sampled but summed out of the
@@ -155,7 +155,7 @@ def _check_enumerable(name, distribution):
         )
 
 
-class ObservedParameter:
+class ObservedParameter(_OperatorMixin):
     """An observed node of the active model: a likelihood term ``log p(observed_values | parents)``.
 
     Parameters
@@ -288,7 +288,7 @@ class ObservedParameter:
         return self.observed_values
 
 
-class DeterministicParameter:
+class DeterministicParameter(_OperatorMixin):
     """A node whose value is a deterministic function of other model nodes.
 
     ``forward_func(*input_values)`` computes the value from the constrained
@@ -513,8 +513,8 @@ class DeterministicParameter:
         raise TypeError(f"Parameter {input} has an unkown type.")
 
 
-class VariationalParameter:
-    """A parameter of a variational distribution that is optimized by BBVI.
+class VariationalParameter(_OperatorMixin):
+    """A parameter of a variational distribution that is optimized by :func:`~BayesianDLL.Variational.bbvi`.
 
     Parameters
     ----------

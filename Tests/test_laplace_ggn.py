@@ -3,7 +3,22 @@
 import pytest
 import torch
 
-from BayesianDLL import Data, DeterministicParameter, Model, ObservedParameter, RandomParameter, laplace_approximation, plate
+from BayesianDLL import (
+    BaseGuide,
+    Data,
+    DeterministicParameter,
+    Guide,
+    LaplaceApproximation,
+    Model,
+    ObservedParameter,
+    RandomParameter,
+    bbvi,
+    elbo,
+    find_map,
+    laplace,
+    plate,
+    sample,
+)
 from BayesianDLL.Deterministic import Exp, Linear, Tanh
 from BayesianDLL.Distributions import Bernoulli, Binomial, HalfNormal, MultivariateNormal, Normal, Poisson
 from BayesianDLL.Variational._ggn import GaussNewtonCurvature, NodeJacobians
@@ -43,7 +58,7 @@ def test_ggn_equals_exact_hessian_for_linear_gaussian_model():
 
 def test_ggn_laplace_is_exact_for_bayesian_linear_regression():
     model, X, y = _regression()
-    approximation = laplace_approximation(model, map_epochs=0, hessian="ggn")
+    approximation = laplace(model, epochs=0, hessian="ggn")
     mean, precision = _exact_posterior(X, y, 0.3, 2.0)
     torch.testing.assert_close(approximation.mean, mean, atol=1e-8, rtol=0)
     torch.testing.assert_close(approximation.cov, torch.linalg.inv(precision), atol=1e-8, rtol=1e-6)
@@ -114,7 +129,7 @@ def test_ggn_is_positive_semidefinite_for_hierarchical_models():
             matrix = GaussNewtonCurvature(model, layout).matrix
         assert torch.isfinite(matrix).all()
         assert torch.linalg.eigvalsh(matrix).min() > -1e-8
-    approximation = laplace_approximation(model, map_epochs=200, lr=0.05, hessian="ggn")
+    approximation = laplace(model, epochs=200, lr=0.05, hessian="ggn")
     assert torch.isfinite(approximation.cov).all()
 
 
@@ -180,17 +195,17 @@ def test_ggn_levenberg_marquardt_finds_the_mode_from_a_poor_start():
         eta = Linear("eta", Data("X", X), coefficients=w, intercept=b)
         with plate("obs", 40):
             ObservedParameter("y", Poisson(Exp("rate", eta)), counts)
-    approximation = laplace_approximation(model, map_epochs=0, hessian="ggn", newton_steps=50)
+    approximation = laplace(model, epochs=0, hessian="ggn", newton_steps=50)
     layout = approximation.layout
     assert float(model.joint_grad_log_prob()["w"].abs().max()) < 1e-7
-    reference = laplace_approximation(model, map_epochs=0, hessian="fd")
+    reference = laplace(model, epochs=0, hessian="fd")
     torch.testing.assert_close(approximation.mean, reference.mean, atol=1e-6, rtol=0)
     torch.testing.assert_close(approximation.cov, reference.cov, atol=1e-5, rtol=1e-4)
 
 
 def test_subset_laplace_is_the_conditional_posterior():
     model, X, y = _regression()
-    approximation = laplace_approximation(model, map_epochs=0, hessian="ggn", params=["w"])
+    approximation = laplace(model, epochs=0, hessian="ggn", params=["w"])
     assert approximation.names == ["w"]
     mean, precision = _exact_posterior(X, y, 0.3, 2.0)
     # b is held at its starting value 0 (no refinement of the others), so condition on that.
@@ -203,15 +218,15 @@ def test_subset_laplace_is_the_conditional_posterior():
     assert trace["w"].shape == (1, 5, 3)
     assert torch.allclose(trace["b"], torch.zeros(1, 5, 1))
     for method in ("fd", "ggn"):
-        again = laplace_approximation(model, map_epochs=0, hessian=method, params=[model.params["w"]])
+        again = laplace(model, epochs=0, hessian=method, params=[model.params["w"]])
         torch.testing.assert_close(again.cov, approximation.cov, atol=1e-6, rtol=1e-5)
     with pytest.raises(ValueError, match="Unknown latent"):
-        laplace_approximation(model, map_epochs=0, params=["nothing"])
+        laplace(model, epochs=0, params=["nothing"])
 
 
 def test_linearised_predictive_is_exact_for_linear_models():
     model, X, y = _regression(scale=0.3, dynamic_plate=True)
-    approximation = laplace_approximation(model, map_epochs=0, hessian="ggn")
+    approximation = laplace(model, epochs=0, hessian="ggn")
     X_new = torch.randn(6, 3)
     model.data["X"].set_value(X_new)
     assert approximation.linearised_outputs() == ["f"]
@@ -241,7 +256,7 @@ def test_linearised_predictive_is_the_first_order_expansion_of_a_network():
         f = Linear("f", Tanh("h", Linear("lin", data, coefficients=w1, intercept=b1)), coefficients=w2)
         with plate("obs", 30):
             ObservedParameter("y", Normal(f, sigma), y)
-    approximation = laplace_approximation(model, map_epochs=300, lr=0.03, hessian="ggn", newton_steps=40)
+    approximation = laplace(model, epochs=300, lr=0.03, hessian="ggn", newton_steps=40)
     assert approximation.linearised_outputs() == ["f"]
     layout = approximation.layout
 
@@ -283,6 +298,116 @@ def test_ggn_with_enumerated_latents():
     assert torch.isfinite(curvature.matrix).all()
     assert torch.linalg.eigvalsh(curvature.matrix).min() > -1e-8
     before = model.model_log_prob()
-    approximation = laplace_approximation(model, map_epochs=0, hessian="ggn", newton_steps=30)
+    approximation = laplace(model, epochs=0, hessian="ggn", newton_steps=30)
     assert model.model_log_prob() > before
     assert torch.isfinite(approximation.cov).all()
+
+
+def test_laplace_mean_field_family_and_moments():
+    model, X, y = _regression()
+    full = laplace(model, epochs=0, hessian="ggn", family="full_rank")
+    mf = laplace(model, epochs=0, hessian="ggn", family="mean_field")
+
+    assert isinstance(full, BaseGuide)
+    assert isinstance(mf, BaseGuide)
+    assert full.family == "full_rank"
+    assert mf.family == "mean_field"
+
+    # Mean-field precision is the diagonal of -H; off-diagonals of cov are zero.
+    expected_var = 1.0 / (-torch.diagonal(mf.hessian))
+    torch.testing.assert_close(mf.cov, torch.diag(expected_var), atol=1e-8, rtol=1e-6)
+    torch.testing.assert_close(mf.scale_tril, torch.diag(expected_var.sqrt()), atol=1e-8, rtol=1e-6)
+    torch.testing.assert_close(mf.mean, full.mean, atol=1e-8, rtol=1e-6)
+
+    # moments() matches mean and cov exactly in unconstrained space
+    u_moments = full.moments("unconstrained")
+    torch.testing.assert_close(u_moments.mean(), full.mean, atol=1e-8, rtol=1e-6)
+    torch.testing.assert_close(u_moments.matrix, full.cov, atol=1e-8, rtol=1e-6)
+
+    mf_moments = mf.moments("unconstrained")
+    torch.testing.assert_close(mf_moments.matrix, mf.cov, atol=1e-8, rtol=1e-6)
+
+    with pytest.raises(ValueError, match="Unknown family"):
+        laplace(model, epochs=0, family="low_rank")
+
+
+def test_laplace_as_base_guide_elbo_and_bbvi_refinement():
+    torch.manual_seed(0)
+    model, X, y = _regression()
+    mean_exact, precision = _exact_posterior(X, y, 0.3, 2.0)
+    cov_exact = torch.linalg.inv(precision)
+
+    # Full-rank Laplace is exact on Bayesian linear regression -> ELBO equals exact log marginal likelihood
+    lap = model.laplace(epochs=0, hessian="ggn", family="full_rank")
+    elbo_val, grads = elbo(model, lap, n_samples=16)
+    assert torch.isfinite(elbo_val)
+    assert abs(float(elbo_val) - float(lap.log_marginal_likelihood)) < 1e-4
+    assert set(grads) == set(lap.variational_parameters())
+
+    # Mean-field Laplace has strictly lower ELBO than full-rank, and bbvi() refines it in place
+    lap_mf = laplace(model, epochs=0, hessian="ggn", family="mean_field")
+    torch.manual_seed(1)
+    before_elbo = float(elbo(model, lap_mf, n_samples=64)[0])
+    # Perturb loc slightly so bbvi clearly improves it and updates mean/cov live
+    for p in lap_mf.variational_parameters().values():
+        if p.name.endswith("_loc"):
+            p.set_new_value(p.value + 0.5)
+    perturbed_elbo = float(elbo(model, lap_mf, n_samples=64)[0])
+    assert perturbed_elbo < before_elbo
+    history = model.bbvi(lap_mf, n_samples=8, epochs=200, lr=0.05, verbose=False)
+    after_elbo = float(elbo(model, lap_mf, n_samples=64)[0])
+    assert len(history) == 200
+    assert after_elbo > perturbed_elbo
+    torch.testing.assert_close(lap_mf.mean, mean_exact, atol=0.15, rtol=0.15)
+    # The ELBO-optimal mean-field variance of N(mu, Lambda^-1) is 1 / diag(Lambda).
+    torch.testing.assert_close(torch.diagonal(lap_mf.cov), 1.0 / torch.diagonal(precision), atol=0.05, rtol=0.3)
+
+
+def test_laplace_constrained_moments_for_log_transform():
+    torch.manual_seed(0)
+    y = torch.randn(20) * 1.5
+    with Model() as model:
+        sigma = RandomParameter("sigma", HalfNormal(2.0))
+        with plate("obs", 20):
+            ObservedParameter("y", Normal(0.0, sigma), y)
+    lap = laplace(model, epochs=200, lr=0.05)
+    c_moments = lap.moments("constrained")
+    # Exact log-normal mean: exp(mu + var / 2)
+    mu = lap.mean[0]
+    var = lap.cov[0, 0]
+    expected_mean = torch.exp(mu + 0.5 * var)
+    expected_var = torch.expm1(var) * torch.exp(2 * mu + var)
+    assert c_moments.estimated == []
+    torch.testing.assert_close(c_moments.mean("sigma").reshape(()), expected_mean, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(c_moments.matrix[0, 0], expected_var, atol=1e-6, rtol=1e-6)
+
+
+def test_subset_laplace_rejects_elbo_and_bbvi():
+    model, _, _ = _regression()
+    sub = laplace(model, epochs=0, hessian="ggn", params=["w"])
+    with pytest.raises(ValueError, match="does not cover"):
+        sub.variational_parameters()
+    with pytest.raises(ValueError, match="does not cover"):
+        elbo(model, sub)
+    with pytest.raises(ValueError, match="does not cover"):
+        bbvi(model, sub, epochs=1, verbose=False)
+
+
+def test_fitting_functions_import_and_model_method_parity():
+    import BayesianDLL
+    from BayesianDLL.Samplers import sample as sampler_sample
+    from BayesianDLL.Variational import bbvi as var_bbvi, find_map as var_find_map, laplace as var_laplace
+
+    assert sample is sampler_sample is BayesianDLL.sample
+    assert find_map is var_find_map is BayesianDLL.find_map
+    assert laplace is var_laplace is BayesianDLL.laplace
+    assert bbvi is var_bbvi is BayesianDLL.bbvi
+
+    model, _, _ = _regression()
+    res = model.find_map(epochs=5, lr=0.05, verbose=False)
+    assert "w" in res
+    lap = model.laplace(epochs=0, hessian="ggn")
+    assert isinstance(lap, LaplaceApproximation) and isinstance(lap, BaseGuide)
+    guide = Guide(model, default_family="mean_field")
+    hist = model.bbvi(guide, epochs=3, lr=0.05, verbose=False)
+    assert len(hist) == 3

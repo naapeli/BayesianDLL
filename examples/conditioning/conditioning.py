@@ -24,9 +24,8 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, condition, plate
-from BayesianDLL.Deterministic import Linear
 from BayesianDLL.Distributions import HalfNormal, Normal
-from BayesianDLL.Evaluation import summary
+from BayesianDLL.Evaluation import check_diagnostics, summary
 
 
 torch.manual_seed(42)
@@ -42,7 +41,7 @@ with Model() as model:
     intercept = RandomParameter("intercept", Normal(0.0, 5.0))
     slope = RandomParameter("slope", Normal(0.0, 5.0))
     sigma = RandomParameter("sigma", HalfNormal(2.0))
-    mu = Linear("mu", x, coefficients=slope, intercept=intercept)
+    mu = x * slope + intercept
     with plate("observations", x):
         ObservedParameter("y_obs", Normal(mu, sigma), y)
 
@@ -55,7 +54,7 @@ options = {"n_samples": 800, "warmup_length": 400, "n_chains": 4, "delta": 0.85,
 def fit(conditioned_model, label, seed):
     result = conditioned_model.sample(seed=seed, **options)
     names = [name for name in ("intercept", "slope", "sigma") if name in result.trace]
-    print(f"\n{label} ({sum(result.divergences)} divergences)")
+    print(f"\n{label} ({check_diagnostics(result)})")
     print(summary({name: result[name] for name in names}).to_string())
     return result
 

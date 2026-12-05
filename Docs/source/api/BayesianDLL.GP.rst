@@ -1,9 +1,8 @@
 Gaussian Processes
 ==================
 
-BayesianDLL provides Gaussian process priors with exact marginal likelihoods, latent GPs,
-sparse inducing-point approximations, and structured Kronecker and Toeplitz linear algebra.
-Kernels and mean functions support automatic relevance determination (ARD) and composable operations.
+Exact, latent, sparse, warped, derivative, and structured Gaussian process models,
+along with composable kernels and mean functions.
 
 .. toctree::
    :maxdepth: 2

@@ -1,11 +1,13 @@
 Black-Box Variational Inference
-================================
+===============================
 
-Variational approximations optimizing the evidence lower bound (ELBO) with automatic or custom guides.
+ELBO-based variational inference with automatic or custom guides.
 
 .. currentmodule:: BayesianDLL.Variational
 
-.. autoclass:: BBVI
+.. autofunction:: bbvi
+
+.. autoclass:: BaseGuide
    :members:
    :show-inheritance:
 
