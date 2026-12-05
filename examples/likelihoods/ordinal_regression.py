@@ -24,8 +24,8 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Linear
 from BayesianDLL.Distributions import Normal, Ordered, OrderedLogistic
+from BayesianDLL.Evaluation import check_diagnostics
 
 torch.manual_seed(3)
 
@@ -48,7 +48,7 @@ with Model() as model:
     inputs = Data("inputs", X)
     beta = RandomParameter("beta", Normal(0.0, 2.0), shape=2)
     cuts = RandomParameter("cuts", Ordered(Normal(0.0, 3.0), 3), shape=3)
-    eta = Linear("eta", inputs, coefficients=beta)
+    eta = inputs @ beta
     with plate("observations", inputs):
         ObservedParameter("y", OrderedLogistic(eta, cuts), y)
 
@@ -58,7 +58,7 @@ elapsed = time.perf_counter() - start
 summary = result.summary()
 print(summary.to_string())
 print(f"true beta = {beta_true.tolist()}, true cutpoints = {cuts_true.tolist()}")
-print(f"sampling: {elapsed:.1f} s, divergences: {sum(result.divergences)}, max R-hat: {summary['r_hat'].max():.3f}")
+print(f"sampling: {elapsed:.1f} s, {check_diagnostics(result)}")
 
 # %%
 # Recovered cutpoints and effects

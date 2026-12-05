@@ -25,7 +25,7 @@ import time
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, find_MAP
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, find_map
 from BayesianDLL.Deterministic import Exp
 from BayesianDLL.Distributions import Normal
 from BayesianDLL.GP import RBF, ExactGP, KroneckerGP
@@ -189,7 +189,7 @@ plt.show()
 # faster towards the end, which a stationary kernel can only fit with a
 # compromise lengthscale. The comparison:
 #
-# 1. **Fixed axis**: the rows sit on a uniform ``Data`` axis; ``find_MAP``
+# 1. **Fixed axis**: the rows sit on a uniform ``Data`` axis; ``find_map``
 #    fits the lengthscales, the variance and the noise.
 # 2. **Learned axis**: the row positions are a ``RandomParameter`` (prior
 #    around the uniform grid) and are fitted jointly with the kernel and noise
@@ -233,10 +233,10 @@ def grid_model(learn_axis, start=None):
 
 
 fixed_fit, fixed_gp = grid_model(learn_axis=False)
-find_MAP(fixed_fit, lr=0.03, epochs=400, verbose=False)
+find_map(fixed_fit, lr=0.03, epochs=400, verbose=False)
 start_values = {name: fixed_fit.params[name].constrained_value.clone() for name, _ in hyperparameters}
 learned_fit, learned_gp = grid_model(learn_axis=True, start=start_values)
-find_MAP(learned_fit, lr=0.01, epochs=600, verbose=False)
+find_map(learned_fit, lr=0.01, epochs=600, verbose=False)
 
 for label, grid_fit, gp in (("fixed axis", fixed_fit, fixed_gp), ("learned axis", learned_fit, learned_gp)):
     noise_sd = grid_fit.deterministic_params["noise"].constrained_value.sqrt().item()

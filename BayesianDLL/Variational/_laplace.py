@@ -5,9 +5,10 @@ from warnings import warn
 
 import torch
 
-from ._MAP import find_MAP
-from ._groups import LatentLayout
-from ._guide import trace_from_unconstrained
+from ._ELBO import estimate_elbo
+from ._MAP import find_map
+from ._groups import Group, LatentLayout
+from ._guide import BaseGuide, trace_from_unconstrained
 from ._ggn import GaussNewtonCurvature, NodeJacobians, finite_difference_columns
 
 
@@ -59,14 +60,36 @@ def _stable_cholesky(matrix, jitter):
     raise RuntimeError("Could not compute a Cholesky factor of the negative Hessian.")
 
 
-class LaplaceApproximation:
+def _stable_positive_diagonal(diagonal, jitter):
+    """Ensure every entry of ``diagonal`` is positive, adding uniform jitter when needed.
+
+    Returns ``(positive_diagonal, added_jitter)``.
+    """
+    if bool((diagonal > 0).all()):
+        return diagonal, 0.0
+    scale = float(diagonal.abs().mean()) or 1.0
+    added = max(jitter * scale, -float(diagonal.min()) + jitter * scale)
+    for _ in range(30):
+        candidate = diagonal + added
+        if bool((candidate > 0).all()):
+            return candidate, added
+        added *= 10
+    raise RuntimeError("Could not make the diagonal of the negative Hessian positive.")
+
+
+class LaplaceApproximation(BaseGuide):
     r"""Gaussian approximation :math:`\mathcal{N}(\mu, \Sigma)` of the posterior in unconstrained space.
 
-    Approximates the posterior distribution by a multivariate normal centered at the
-    maximum a posteriori (MAP) estimate :math:`\eta^*` with covariance equal to the
-    inverse of the negative Hessian of the unconstrained log-joint density. With
-    ``params`` (a subset of the latents) the Gaussian covers only those latents,
-    conditional on the others, which stay at their values at the mode.
+    Inherits from :class:`BaseGuide`, so it can be sampled with :meth:`sample`,
+    summarised with :meth:`moments`, scored with :func:`elbo`, and optionally
+    refined further with :func:`bbvi`.
+
+    Approximates the posterior distribution by a Gaussian centered at the
+    maximum a posteriori (MAP) estimate :math:`\eta^*` with covariance equal to
+    the inverse of the negative Hessian (``family="full_rank"``) or its diagonal
+    (``family="mean_field"``) in unconstrained space. With ``params`` (a subset
+    of the latents) the Gaussian covers only those latents, conditional on the
+    others, which stay at their values at the mode.
 
     Parameters
     ----------
@@ -85,15 +108,17 @@ class LaplaceApproximation:
         Diagonal jitter added to ensure positive definiteness of :math:`-H`.
     method : {"fd", "ggn"}, default "fd"
         How ``hessian`` was computed.
+    family : {"full_rank", "mean_field"}, default "full_rank"
+        Gaussian covariance structure.
 
     Attributes
     ----------
     mean : Tensor
-        The posterior mode in unconstrained space.
+        Current Gaussian mean in unconstrained space (initialized at the MAP mode).
     cov : Tensor
-        Covariance matrix :math:`\Sigma = (-H)^{-1}` (with the jitter added to :math:`-H`).
+        Current Gaussian covariance matrix :math:`\Sigma` in unconstrained space.
     scale_tril : Tensor
-        Lower Cholesky factor :math:`L` of the covariance matrix :math:`\Sigma = L L^T`.
+        Lower Cholesky factor :math:`L` of :math:`\Sigma = L L^\top`.
     hessian : Tensor
         The Hessian matrix at the mode.
     jitter : float
@@ -103,47 +128,124 @@ class LaplaceApproximation:
     log_marginal_likelihood : Tensor
         Laplace approximation of the log marginal likelihood (evidence),
         :math:`\log p(\eta^*, y) + \frac{d}{2} \log(2\pi) - \frac{1}{2} \log\det(-H)` with
-        :math:`d` the number of unconstrained values.
+        :math:`d` the number of unconstrained values (using the diagonal of :math:`-H`
+        when ``family="mean_field"``).
     names : list of str
         Names of the latent parameters in order.
     method : str
         ``"fd"`` or ``"ggn"``.
+    family : str
+        ``"full_rank"`` or ``"mean_field"``.
     """
 
-    def __init__(self, model, layout, mean, hessian, log_joint, jitter, method="fd"):
+    def __init__(self, model, layout, mean, hessian, log_joint, jitter, method="fd", family="full_rank"):
+        if family not in ("full_rank", "mean_field"):
+            raise ValueError(f"family must be 'full_rank' or 'mean_field', got {family!r}.")
         self.model = model
         self.layout = layout
         self.names = list(layout.names)
-        self.mean = mean
         self.hessian = hessian
         self.method = method
-        negative = -hessian
-        L, added = _stable_cholesky(negative, jitter)
-        if added > 0:
-            warn(
-                "The negative Hessian at the MAP is not positive definite "
-                f"(jitter {added:.3g} added); the Laplace approximation may be poor or the MAP not converged."
-            )
+        self.family = family
+
+        if family == "full_rank":
+            negative = -hessian
+            L, added = _stable_cholesky(negative, jitter)
+            if added > 0:
+                warn(
+                    "The negative Hessian at the MAP is not positive definite "
+                    f"(jitter {added:.3g} added); the Laplace approximation may be poor or the MAP not converged."
+                )
+            cov = torch.cholesky_inverse(L)
+            cov = 0.5 * (cov + cov.T)
+            scale_tril = torch.linalg.cholesky(cov)
+            log_det = 2 * torch.log(torch.diagonal(L)).sum()
+        else:
+            diag_neg = -torch.diagonal(hessian)
+            diag_prec, added = _stable_positive_diagonal(diag_neg, jitter)
+            if added > 0:
+                warn(
+                    "The diagonal of the negative Hessian at the MAP is not positive "
+                    f"(jitter {added:.3g} added); the Laplace approximation may be poor or the MAP not converged."
+                )
+            scales = torch.rsqrt(diag_prec)
+            log_det = torch.log(diag_prec).sum()
+
         self.jitter = added
-        self.cov = torch.cholesky_inverse(L)
-        self.cov = 0.5 * (self.cov + self.cov.T)
-        self.scale_tril = torch.linalg.cholesky(self.cov)
-        log_det = 2 * torch.log(torch.diagonal(L)).sum()
         self.log_joint_at_mode = log_joint
         self.log_marginal_likelihood = log_joint + 0.5 * layout.dim * math.log(2 * math.pi) - 0.5 * log_det
 
+        self._group = Group._default(model, layout.names, family, init_scale=1.0, prefixed=False)
+        if family == "full_rank":
+            self._group.loc_parameter.set_new_value(mean.clone())
+            self._group.scale_tril_parameter.set_new_value(scale_tril.clone())
+        else:
+            for latent, val in layout.unpack(mean).items():
+                self._group.locs[latent].set_new_value(val.clone())
+            for latent, s in layout.unpack(scales).items():
+                self._group.scales[latent].set_new_value(s.clone())
+
+    @property
+    def mean(self):
+        return self._group.loc
+
+    @property
+    def cov(self):
+        return self._group._unconstrained_covariance()
+
+    @property
+    def scale_tril(self):
+        if self.family == "full_rank":
+            return self._group.scale_tril
+        return torch.diag(self._group.scale)
+
+    def _check_full_coverage(self, model):
+        if not model._compiled:
+            model.compile()
+        self._group.check(model)
+        missing = [name for name in model.params if name not in self.names]
+        if missing:
+            raise ValueError(
+                f"This LaplaceApproximation only covers {self.names} and does not cover {missing}; "
+                "elbo() and bbvi() require a guide over all model latents (or condition the model on "
+                "the fixed latents first)."
+            )
+
+    def validate(self, model=None):
+        """Check that this approximation covers all latents of ``model`` (default: the bound model)."""
+        target = self.model if model is None else model
+        self._check_full_coverage(target)
+        return [self._group]
+
+    def variational_parameters(self):
+        """``{key: VariationalParameter}`` of the underlying Gaussian, for :func:`bbvi`."""
+        self.validate(self.model)
+        return self._group.variational_parameters()
+
+    def _elbo(self, model, n_samples, scales=None, kl_weight=1.0):
+        pieces = self.validate(model)
+        return estimate_elbo(model, pieces, n_samples, scales=scales, baseline_owner=self, kl_weight=kl_weight)
+
+    def moments(self, space="unconstrained", n_samples=4000, seed=0):
+        """Mean and covariance of the approximation in ``"unconstrained"`` or ``"constrained"`` space.
+
+        Returns a :class:`~BayesianDLL.Variational.GuideMoments`, exact in the
+        unconstrained space and for identity or elementwise ``log`` transforms
+        in the constrained space, and Monte Carlo for other transforms.
+        """
+        return self._group.moments(space=space, n_samples=n_samples, seed=seed)
+
     def map_estimate(self):
-        """Constrained values ``{name: value}`` at the unconstrained mode (not the constrained-space mode)."""
+        """Constrained values ``{name: value}`` at the unconstrained mean (the MAP mode unless refined with :func:`bbvi`)."""
         return self.layout.to_constrained(self.model, self.mean)
 
     def std(self):
         """Posterior standard deviations in the unconstrained space, per latent."""
         return self.layout.unpack(torch.sqrt(torch.diagonal(self.cov)))
 
-    def sample_unconstrained(self, n):
+    def sample_unconstrained(self, n, generator=None):
         """``n`` draws ``(n, d)`` from ``N(mean, cov)``."""
-        eps = torch.randn(n, self.layout.dim, dtype=self.mean.dtype, device=self.mean.device)
-        return self.mean + eps @ self.scale_tril.T
+        return self._group.sample_unconstrained(n, generator=generator)
 
     def sample(self, n_samples=1000, n_chains=1):
         """Independent draws as a :class:`SamplingResult` in the constrained space (deterministics included)."""
@@ -230,7 +332,10 @@ class LaplaceApproximation:
                     model.deterministic_params[name]._value_override = None
 
     def __repr__(self):
-        return f"LaplaceApproximation(params={self.names}, log_marginal_likelihood={float(self.log_marginal_likelihood):.4f})"
+        return (
+            f"LaplaceApproximation(params={self.names}, family={self.family!r}, "
+            f"log_marginal_likelihood={float(self.log_marginal_likelihood):.4f})"
+        )
 
 
 def _newton(model, layout, x, steps, tolerance, fd_step, verbose):
@@ -300,13 +405,14 @@ def _gauss_newton(model, layout, x, steps, tolerance, damping, fd_step, verbose)
     return x
 
 
-def laplace_approximation(
+def laplace(
     model,
-    map_epochs=1000,
+    epochs=1000,
     lr=1e-2,
     betas=(0.9, 0.999),
     newton_steps=20,
     hessian="fd",
+    family="full_rank",
     fd_step=None,
     jitter=1e-10,
     tolerance=1e-9,
@@ -318,15 +424,20 @@ def laplace_approximation(
 
     Finds the maximum a posteriori (MAP) mode in unconstrained space (Adam steps from the
     current values, refined by Newton or Gauss-Newton steps) and approximates
-    the posterior distribution by a Gaussian :math:`\mathcal{N}(\eta^*, (-H)^{-1})`, where
-    :math:`H` is the Hessian of the unconstrained log joint. The model's parameters
-    are left at the mode.
+    the posterior distribution by a Gaussian :math:`\mathcal{N}(\eta^*, (-H)^{-1})`
+    (or diagonal Gaussian when ``family="mean_field"``), where :math:`H` is the
+    Hessian of the unconstrained log joint. The model's parameters are left at
+    the mode.
+
+    The returned :class:`LaplaceApproximation` inherits from :class:`BaseGuide`,
+    so it works directly with :meth:`~LaplaceApproximation.sample`,
+    :meth:`~LaplaceApproximation.moments`, :func:`elbo`, and :func:`bbvi`.
 
     Parameters
     ----------
     model : Model
         The probabilistic model to approximate.
-    map_epochs : int, default 1000
+    epochs : int, default 1000
         Number of Adam optimization steps to locate the mode. If 0, initial optimization is skipped.
     lr : float, default 1e-2
         Learning rate for Adam optimization.
@@ -352,6 +463,10 @@ def laplace_approximation(
           (finite differences of the gradient). The refinement uses Levenberg-Marquardt steps.
           It is exact for models with a Gaussian likelihood of fixed scale and arguments linear
           in the latents; otherwise it replaces the observed information by the expected one.
+    family : {"full_rank", "mean_field"}, default "full_rank"
+        Covariance structure of the Gaussian approximation. ``"full_rank"`` inverts
+        the full negative Hessian :math:`(-H)^{-1}`; ``"mean_field"`` uses only
+        its diagonal :math:`\mathrm{diag}(-H)^{-1}`.
     fd_step : float, optional
         Relative finite-difference step (default :math:`\epsilon^{1/3}` of the dtype).
     jitter : float, default 1e-10
@@ -373,19 +488,22 @@ def laplace_approximation(
     Returns
     -------
     LaplaceApproximation
-        The fitted Gaussian approximation with sampling methods, predictive draws and marginal likelihood estimate.
+        The fitted Gaussian approximation (a :class:`BaseGuide`) with sampling,
+        moments, linearised predictive draws, and marginal likelihood estimate.
     """
     model._capture_training_data()
     if hessian not in ("fd", "ggn"):
         raise ValueError(f"Unknown hessian method '{hessian}'; use 'fd' (finite differences of the gradient) or 'ggn' (Gauss-Newton).")
+    if family not in ("full_rank", "mean_field"):
+        raise ValueError(f"Unknown family '{family}'; use 'full_rank' or 'mean_field'.")
     names = None if params is None else [getattr(p, "name", p) for p in params]
     if names is not None:
         unknown = [name for name in names if name not in model.params]
         if unknown:
             raise ValueError(f"Unknown latent parameter(s) {unknown}.")
     layout = LatentLayout(model, purpose="The Laplace approximation", names=names)
-    if map_epochs:
-        find_MAP(model, lr=lr, epochs=map_epochs, betas=betas, verbose=verbose)
+    if epochs:
+        find_map(model, lr=lr, epochs=epochs, betas=betas, verbose=verbose)
     x = layout.current(model)
 
     if hessian == "ggn":
@@ -396,4 +514,4 @@ def laplace_approximation(
     for name, value in layout.unpack(x).items():
         model.params[name].set_unconstrained_value(value.clone())
     H = ggn_hessian(model, layout, x, fd_step) if hessian == "ggn" else finite_difference_hessian(model, layout, x, fd_step)
-    return LaplaceApproximation(model, layout, x, H, _log_joint(model, layout, x), jitter, method=hessian)
+    return LaplaceApproximation(model, layout, x, H, _log_joint(model, layout, x), jitter, method=hessian, family=family)

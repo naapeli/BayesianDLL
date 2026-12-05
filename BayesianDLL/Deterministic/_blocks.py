@@ -16,7 +16,8 @@ the same axis with and without it (negative dimensions count from the right).
 
 from __future__ import annotations
 
-from numbers import Number
+import math
+from numbers import Integral, Number
 
 import torch
 import torch.nn.functional as F
@@ -339,6 +340,39 @@ class Divide(_ElementwiseBlock):
         return [1 / b if needs[0] else None, -out / b if needs[1] else None]
 
 
+class Power(_ElementwiseBlock):
+    r"""Elementwise power node :math:`y = a^b`.
+
+    Parameters
+    ----------
+    name : str
+        Node name.
+    base : Parameter or Data or torch.Tensor or float
+        Base tensor :math:`a`.
+    exponent : Parameter or Data or torch.Tensor or float
+        Exponent tensor :math:`b`.
+    """
+
+    def __init__(self, name, base, exponent):
+        super().__init__(name, [base, exponent])
+
+    def _compute(self, values):
+        return torch.pow(values[0], values[1])
+
+    def _local(self, values, out, needs):
+        a, b = values
+        da = db = None
+        if needs[0]:
+            da = torch.where(b == 0, torch.zeros_like(out), b * torch.pow(a, b - 1))
+        if needs[1]:
+            db = torch.where(
+                a == 0,
+                torch.where(b >= 0, torch.zeros_like(out), torch.full_like(out, float("nan"))),
+                out * torch.log(a),
+            )
+        return [da, db]
+
+
 class Affine(_ElementwiseBlock):
     r"""Elementwise affine (location-scale) transform :math:`y = \text{loc} + \text{scale} \cdot x`.
 
@@ -496,6 +530,218 @@ class Softmax(_Block):
         return [out * (g - (g * out).sum(dim=dim, keepdim=True))]
 
 
+class ReLU(_ElementwiseBlock):
+    r"""Elementwise rectified linear unit :math:`y = \max(0, x)`.
+
+    Parameters
+    ----------
+    name : str
+        Node name.
+    x : Parameter or Data or torch.Tensor
+        Input tensor.
+    """
+
+    def __init__(self, name, x):
+        super().__init__(name, [x])
+
+    def _compute(self, values):
+        return F.relu(values[0])
+
+    def _local(self, values, out, needs):
+        return [(values[0] > 0).to(dtype=out.dtype) if needs[0] else None]
+
+
+class GELU(_ElementwiseBlock):
+    r"""Elementwise Gaussian error linear unit :math:`y = x \Phi(x)`.
+
+    Parameters
+    ----------
+    name : str
+        Node name.
+    x : Parameter or Data or torch.Tensor
+        Input tensor.
+    approximate : {"none", "tanh"}, default "none"
+        Approximation mode: ``"none"`` for the exact error-function form, or
+        ``"tanh"`` for the tanh approximation.
+    """
+
+    def __init__(self, name, x, approximate="none"):
+        if approximate not in ("none", "tanh"):
+            raise ValueError(f"approximate must be 'none' or 'tanh', got {approximate!r}.")
+        self.approximate = approximate
+        super().__init__(name, [x])
+
+    def _values(self, node_values):
+        values = super()._values(node_values)
+        if not values[0].is_floating_point():
+            values[0] = values[0].to(torch.get_default_dtype())
+        return values
+
+    def _compute(self, values):
+        return F.gelu(values[0], approximate=self.approximate)
+
+    def _local(self, values, out, needs):
+        if not needs[0]:
+            return [None]
+        x = values[0]
+        if self.approximate == "none":
+            inv_sqrt2 = 1.0 / math.sqrt(2.0)
+            inv_sqrt2pi = 1.0 / math.sqrt(2.0 * math.pi)
+            cdf = 0.5 * (1.0 + torch.erf(x * inv_sqrt2))
+            pdf = inv_sqrt2pi * torch.exp(-0.5 * x * x)
+            return [cdf + x * pdf]
+        k = math.sqrt(2.0 / math.pi)
+        c = 0.044715
+        u = k * (x + c * x ** 3)
+        th = torch.tanh(u)
+        du = k * (1.0 + 3.0 * c * x ** 2)
+        return [0.5 * (1.0 + th) + 0.5 * x * (1.0 - th * th) * du]
+
+
+class SiLU(_ElementwiseBlock):
+    r"""Elementwise Sigmoid Linear Unit (Swish) :math:`y = x \sigma(x)`.
+
+    Parameters
+    ----------
+    name : str
+        Node name.
+    x : Parameter or Data or torch.Tensor
+        Input tensor.
+    """
+
+    def __init__(self, name, x):
+        super().__init__(name, [x])
+
+    def _values(self, node_values):
+        values = super()._values(node_values)
+        if not values[0].is_floating_point():
+            values[0] = values[0].to(torch.get_default_dtype())
+        return values
+
+    def _compute(self, values):
+        return F.silu(values[0])
+
+    def _local(self, values, out, needs):
+        if not needs[0]:
+            return [None]
+        x = values[0]
+        s = torch.sigmoid(x)
+        return [s * (1.0 + x * (1.0 - s))]
+
+
+class LayerNorm(_Block):
+    r"""Layer normalization over the trailing ``normalized_shape`` dimensions.
+
+    Parameters
+    ----------
+    name : str
+        Node name.
+    x : Parameter or Data or torch.Tensor
+        Input tensor.
+    normalized_shape : int or tuple of int, optional
+        Trailing dimensions to normalize over. If ``None``, normalizes over the
+        last dimension ``(x.shape[-1],)``.
+    weight : Parameter or Data or torch.Tensor or float, optional
+        Optional learnable affine scale parameter :math:`\gamma`.
+    bias : Parameter or Data or torch.Tensor or float, optional
+        Optional learnable affine shift parameter :math:`\beta`.
+    eps : float, default 1e-5
+        Small constant added to the variance for numerical stability.
+    """
+
+    def __init__(self, name, x, normalized_shape=None, weight=None, bias=None, eps=1e-5):
+        if normalized_shape is not None:
+            if isinstance(normalized_shape, Integral) and not isinstance(normalized_shape, bool):
+                normalized_shape = (int(normalized_shape),)
+            elif isinstance(normalized_shape, (tuple, list)):
+                normalized_shape = tuple(int(s) for s in normalized_shape)
+            else:
+                raise TypeError("normalized_shape must be an int, tuple of ints, or None.")
+            if len(normalized_shape) == 0 or any(s <= 0 for s in normalized_shape):
+                raise ValueError("normalized_shape must be non-empty with positive dimensions.")
+        self.normalized_shape = normalized_shape
+        self.eps = float(eps)
+        args = [x]
+        self._weight_index = None
+        self._bias_index = None
+        if weight is not None:
+            self._weight_index = len(args)
+            args.append(weight)
+        if bias is not None:
+            self._bias_index = len(args)
+            args.append(bias)
+        super().__init__(name, args)
+
+    def _norm_ndim(self):
+        return 1 if self.normalized_shape is None else len(self.normalized_shape)
+
+    def _values(self, node_values):
+        values = super()._values(node_values)
+        if not values[0].is_floating_point():
+            values[0] = values[0].to(torch.get_default_dtype())
+        return values
+
+    def _arg_event_ndims(self, unbatched_ndims):
+        norm_ndim = self._norm_ndim()
+        events = [norm_ndim]
+        for ndim in unbatched_ndims[1:]:
+            events.append(min(ndim, norm_ndim))
+        return events
+
+    def _forward_stats(self, values):
+        x = values[0]
+        norm_ndim = self._norm_ndim()
+        if x.ndim < norm_ndim:
+            raise ValueError(f"LayerNorm '{self.name}' expects at least {norm_ndim} dimensions, got {x.ndim}.")
+        if self.normalized_shape is not None and tuple(x.shape[-norm_ndim:]) != self.normalized_shape:
+            raise ValueError(
+                f"LayerNorm '{self.name}' expected trailing shape {self.normalized_shape}, "
+                f"got {tuple(x.shape[-norm_ndim:])}."
+            )
+        dims = tuple(range(-norm_ndim, 0))
+        mean = x.mean(dim=dims, keepdim=True)
+        diff = x - mean
+        var = (diff * diff).mean(dim=dims, keepdim=True)
+        inv_std = torch.rsqrt(var + self.eps)
+        x_hat = diff * inv_std
+        w = values[self._weight_index] if self._weight_index is not None else None
+        b = values[self._bias_index] if self._bias_index is not None else None
+        out = x_hat * w if w is not None else x_hat
+        if b is not None:
+            out = out + b
+        return out, x_hat, inv_std, w, dims
+
+    def _compute(self, values):
+        return self._forward_stats(values)[0]
+
+    def _arg_grads(self, g, values, out, needs):
+        _, x_hat, inv_std, w, dims = self._forward_stats(values)
+        grads = [None] * len(values)
+        if needs[0]:
+            dx_hat = g * w if w is not None else g
+            grads[0] = inv_std * (
+                dx_hat
+                - dx_hat.mean(dim=dims, keepdim=True)
+                - x_hat * (dx_hat * x_hat).mean(dim=dims, keepdim=True)
+            )
+        if self._weight_index is not None and needs[self._weight_index]:
+            grads[self._weight_index] = g * x_hat
+        if self._bias_index is not None and needs[self._bias_index]:
+            grads[self._bias_index] = g
+        return grads
+
+    def _compute_batched(self, values, flags, unbatched_ndims):
+        if unbatched_ndims[0] < self._norm_ndim():
+            raise ValueError(
+                f"LayerNorm '{self.name}' expects at least {self._norm_ndim()} unbatched dimensions, "
+                f"got {unbatched_ndims[0]}."
+            )
+        return self._compute(values)
+
+    def _arg_grads_batched(self, g, values, out, needs, flags, unbatched_ndims):
+        return self._arg_grads(g, values, out, needs)
+
+
 # ============================================================ reductions and shapes
 class Sum(_Block):
     r"""Sum reduction node over specified dimension(s).
@@ -645,6 +891,112 @@ class Stack(_Block):
         return [piece if need else None for piece, need in zip(pieces, needs)]
 
 
+class Reshape(_Block):
+    r"""Reshape a tensor to ``shape`` (excluding any leading chain dimension).
+
+    Parameters
+    ----------
+    name : str
+        Node name.
+    x : Parameter or Data or torch.Tensor
+        Input tensor.
+    shape : int or tuple of int
+        Target unbatched shape (may include one ``-1``).
+    """
+
+    _align_arguments = False
+
+    def __init__(self, name, x, shape):
+        if isinstance(shape, Integral) and not isinstance(shape, bool):
+            shape = (int(shape),)
+        elif isinstance(shape, (tuple, list)):
+            if any(isinstance(s, bool) or not isinstance(s, Integral) for s in shape):
+                raise TypeError("Reshape shape must contain integers.")
+            shape = tuple(int(s) for s in shape)
+        else:
+            raise TypeError("Reshape shape must be an int or tuple of ints.")
+        self.shape = shape
+        super().__init__(name, [x])
+
+    def _compute(self, values):
+        return values[0].reshape(self.shape)
+
+    def _arg_grads(self, g, values, out, needs):
+        if not needs[0]:
+            return [None]
+        return [g.reshape(values[0].shape)]
+
+    def _compute_batched(self, values, flags, unbatched_ndims):
+        x = values[0]
+        if not flags[0]:
+            return x.reshape(self.shape)
+        return x.reshape(x.shape[0], *self.shape)
+
+    def _arg_grads_batched(self, g, values, out, needs, flags, unbatched_ndims):
+        if not needs[0] or not flags[0]:
+            return [None]
+        return [g.reshape(values[0].shape)]
+
+
+class Transpose(_Block):
+    r"""Swap two dimensions ``dim0`` and ``dim1`` of a tensor.
+
+    Parameters
+    ----------
+    name : str
+        Node name.
+    x : Parameter or Data or torch.Tensor
+        Input tensor.
+    dim0 : int, default -2
+        First dimension to transpose.
+    dim1 : int, default -1
+        Second dimension to transpose.
+    """
+
+    _align_arguments = False
+
+    def __init__(self, name, x, dim0=-2, dim1=-1):
+        if (
+            isinstance(dim0, bool)
+            or isinstance(dim1, bool)
+            or not isinstance(dim0, Integral)
+            or not isinstance(dim1, Integral)
+        ):
+            raise TypeError("Transpose dimensions must be integers.")
+        self.dim0 = int(dim0)
+        self.dim1 = int(dim1)
+        super().__init__(name, [x])
+
+    def _batched_dims(self, rank):
+        if not (-rank <= self.dim0 < rank) or not (-rank <= self.dim1 < rank):
+            raise IndexError(
+                f"Dimension out of range for tensor of unbatched rank {rank}: "
+                f"got ({self.dim0}, {self.dim1})."
+            )
+        return _negative_dim(self.dim0, rank), _negative_dim(self.dim1, rank)
+
+    def _compute(self, values):
+        return values[0].transpose(self.dim0, self.dim1)
+
+    def _arg_grads(self, g, values, out, needs):
+        if not needs[0]:
+            return [None]
+        return [g.transpose(self.dim0, self.dim1)]
+
+    def _compute_batched(self, values, flags, unbatched_ndims):
+        x = values[0]
+        if not flags[0]:
+            return x.transpose(self.dim0, self.dim1)
+        d0, d1 = self._batched_dims(unbatched_ndims[0])
+        return x.transpose(d0, d1)
+
+    def _arg_grads_batched(self, g, values, out, needs, flags, unbatched_ndims):
+        if not needs[0] or not flags[0]:
+            return [None]
+        d0, d1 = self._batched_dims(unbatched_ndims[0])
+        return [g.transpose(d0, d1)]
+
+
 # ============================================================ linear algebra and indexing
 class MatMul(_Block):
     r"""Matrix product node :math:`y = A B` with ``torch.matmul`` semantics (vectors and broadcast batch dimensions).
@@ -662,6 +1014,24 @@ class MatMul(_Block):
     def __init__(self, name, a, b):
         super().__init__(name, [a, b])
 
+    def _values(self, node_values):
+        a, b = super()._values(node_values)
+        dtype = torch.result_type(a, b)
+        if not dtype.is_floating_point:
+            dtype = torch.get_default_dtype()
+        if a.dtype != dtype:
+            a = a.to(dtype=dtype)
+        if b.dtype != dtype:
+            b = b.to(dtype=dtype)
+        return [a, b]
+
+    @staticmethod
+    def _match_cotangent_dtype(g, a2, b2):
+        if g.dtype != a2.dtype:
+            dtype = torch.promote_types(g.dtype, a2.dtype)
+            return g.to(dtype=dtype), a2.to(dtype=dtype), b2.to(dtype=dtype)
+        return g, a2, b2
+
     def _compute(self, values):
         return torch.matmul(values[0], values[1])
 
@@ -676,6 +1046,7 @@ class MatMul(_Block):
             g2 = g2.unsqueeze(-1)
         if a.ndim == 1:
             g2 = g2.unsqueeze(-2)
+        g2, a2, b2 = self._match_cotangent_dtype(g2, a2, b2)
         grad_a = grad_b = None
         if needs[0]:
             grad_a = _sum_to_shape(g2 @ b2.transpose(-2, -1), a2.shape).reshape(a.shape)
@@ -697,10 +1068,10 @@ class MatMul(_Block):
     def _compute_batched(self, values, flags, unbatched_ndims):
         a2, b2 = self._promoted(values, unbatched_ndims)
         out = a2 @ b2
-        if unbatched_ndims[1] == 1:
-            out = out.squeeze(-1)
         if unbatched_ndims[0] == 1:
             out = out.squeeze(-2)
+        if unbatched_ndims[1] == 1:
+            out = out.squeeze(-1)
         return out
 
     def _arg_grads_batched(self, g, values, out, needs, flags, unbatched_ndims):
@@ -710,6 +1081,7 @@ class MatMul(_Block):
             g2 = g2.unsqueeze(-1)
         if unbatched_ndims[0] == 1:
             g2 = g2.unsqueeze(-2)
+        g2, a2, b2 = self._match_cotangent_dtype(g2, a2, b2)
         grad_a = grad_b = None
         if needs[0]:
             grad_a = g2 @ b2.transpose(-2, -1)
@@ -723,7 +1095,7 @@ class MatMul(_Block):
 
 
 class Index(_Block):
-    r"""Gather elements along a dimension using integer indices.
+    r"""Gather or slice elements from a tensor using indices, slices, or subscripts.
 
     Parameters
     ----------
@@ -731,57 +1103,193 @@ class Index(_Block):
         Node name.
     x : Parameter or Data or torch.Tensor
         Source tensor.
-    index : Parameter or Data or torch.Tensor
-        Integer index tensor, e.g. group labels. A ``Data`` index can be replaced
-        with ``Data.set_value`` to predict for other observations or groups; a
+    index : Parameter or Data or torch.Tensor or int or slice or tuple
+        Integer/boolean index tensor, slice, ellipsis, or tuple of subscript
+        components (as in ``x[...]``). A ``Data`` index can be replaced with
+        ``Data.set_value`` to predict for other observations or groups; a
         discrete ``RandomParameter`` also works.
     dim : int, default 0
-        Dimension along which to index.
+        Dimension along which to index for single-tensor indexing.
 
     Notes
     -----
-    The output has shape ``x.shape[:dim] + index.shape + x.shape[dim + 1:]``,
-    e.g. ``theta[group_idx]``. The index receives no gradient.
+    For single-axis integer indexing, the output has shape
+    ``x.shape[:dim] + index.shape + x.shape[dim + 1:]``, e.g.
+    ``theta[group_idx]``. Indices receive no gradient.
     """
 
     _non_differentiable = (1,)
 
-    def __init__(self, name, x, index, dim=0):
-        if isinstance(index, (list, tuple)):
-            index = torch.as_tensor(index, dtype=torch.long)
-        if isinstance(index, torch.Tensor) and index.is_floating_point():
-            raise TypeError("A constant index must be an integer tensor.")
+    def __init__(self, name, x, index, dim=0, *, _subscript=False):
+        is_subscript = _subscript or (
+            isinstance(index, slice)
+            or index is Ellipsis
+            or index is None
+            or (
+                isinstance(index, tuple)
+                and any(isinstance(item, slice) or item is Ellipsis or item is None for item in index)
+            )
+        )
+        self._is_subscript = is_subscript
         self.dim = dim
         self.index = index
-        super().__init__(name, [x, index])
+        if not is_subscript:
+            if isinstance(index, (list, tuple)):
+                index = torch.as_tensor(index, dtype=torch.long)
+            if isinstance(index, torch.Tensor) and index.is_floating_point():
+                raise TypeError("A constant index must be an integer tensor.")
+            self.index = index
+            super().__init__(name, [x, index])
+            return
+
+        raw_spec = index if isinstance(index, tuple) else (index,)
+        if sum(1 for item in raw_spec if item is Ellipsis) > 1:
+            raise IndexError("an index can only have a single ellipsis ('...').")
+        template = []
+        dynamic_args = []
+        for item in raw_spec:
+            if isinstance(item, slice) or item is Ellipsis or item is None:
+                template.append(("static", item))
+            elif isinstance(item, Integral) and not isinstance(item, bool):
+                template.append(("static", int(item)))
+            elif isinstance(item, list):
+                tensor = torch.as_tensor(item) if item else torch.empty(0, dtype=torch.long)
+                if tensor.is_floating_point():
+                    raise TypeError("A constant index must be an integer tensor.")
+                if tensor.dtype != torch.bool:
+                    tensor = tensor.long()
+                dynamic_args.append(tensor)
+                template.append(("dynamic", len(dynamic_args)))
+            elif isinstance(item, torch.Tensor):
+                if item.is_floating_point():
+                    raise TypeError("A constant index must be an integer tensor.")
+                if item.dtype != torch.bool:
+                    item = item.long()
+                dynamic_args.append(item)
+                template.append(("dynamic", len(dynamic_args)))
+            elif _is_node(item) or isinstance(item, VariationalParameter):
+                dynamic_args.append(item)
+                template.append(("dynamic", len(dynamic_args)))
+            else:
+                raise TypeError(
+                    f"Unsupported index component {type(item).__name__!r} in '{name}'."
+                )
+        self._spec_template = template
+        self._non_differentiable = tuple(range(1, 1 + len(dynamic_args)))
+        super().__init__(name, [x, *dynamic_args])
 
     def _values(self, node_values):
-        x_position, index_position = self._positions
-        x = node_values[x_position] if x_position is not None else self._args[0]
-        index = node_values[index_position] if index_position is not None else self._args[1]
+        if not self._is_subscript:
+            x_position, index_position = self._positions
+            x = node_values[x_position] if x_position is not None else self._args[0]
+            index = node_values[index_position] if index_position is not None else self._args[1]
+            x = torch.as_tensor(x) if not isinstance(x, torch.Tensor) else x
+            if not x.is_floating_point():
+                x = x.to(torch.get_default_dtype())
+            index = torch.as_tensor(index, device=x.device).long()
+            return [x, index]
+
+        x_pos = self._positions[0]
+        x = node_values[x_pos] if x_pos is not None else self._args[0]
         x = torch.as_tensor(x) if not isinstance(x, torch.Tensor) else x
         if not x.is_floating_point():
             x = x.to(torch.get_default_dtype())
-        index = torch.as_tensor(index, device=x.device).long()
-        return [x, index]
+        values = [x]
+        for arg, pos in zip(self._args[1:], self._positions[1:]):
+            val = node_values[pos] if pos is not None else (arg.value if isinstance(arg, VariationalParameter) else arg)
+            val = torch.as_tensor(val, device=x.device)
+            if val.dtype != torch.bool:
+                val = val.long()
+            values.append(val)
+        return values
+
+    def _expand_spec(self, values, x_ub_ndim, flags=None):
+        consumed = 0
+        resolved = []
+        for kind, val in self._spec_template:
+            if kind == "static":
+                resolved.append(val)
+                if val is not None and val is not Ellipsis:
+                    consumed += 1
+            else:
+                t = values[val]
+                resolved.append(t)
+                if t.dtype == torch.bool:
+                    is_batched = bool(flags and flags[val])
+                    consumed += t.ndim - int(is_batched)
+                else:
+                    consumed += 1
+        expanded = []
+        n_ellipsis = max(0, x_ub_ndim - consumed)
+        for item in resolved:
+            if item is Ellipsis:
+                expanded.extend([slice(None)] * n_ellipsis)
+            else:
+                expanded.append(item)
+        return expanded
+
+    @staticmethod
+    def _subscript_vjp(x, idx, g):
+        linear = torch.arange(x.numel(), device=x.device).reshape(x.shape)
+        selected = linear[idx].reshape(-1)
+        grad_flat = torch.zeros(x.numel(), dtype=g.dtype, device=x.device)
+        grad_flat.index_add_(0, selected, g.reshape(-1))
+        return grad_flat.reshape(x.shape)
 
     def _compute(self, values):
+        if self._is_subscript:
+            x = values[0]
+            return x[tuple(self._expand_spec(values, x.ndim))]
         x, index = values
         dim = self.dim % x.ndim
-        out = torch.index_select(x, dim, index.reshape(-1))
+        pos_index = torch.where(index < 0, index + x.shape[dim], index)
+        out = torch.index_select(x, dim, pos_index.reshape(-1))
         return out.reshape(*x.shape[:dim], *index.shape, *x.shape[dim + 1:])
 
     def _arg_grads(self, g, values, out, needs):
+        if self._is_subscript:
+            if not needs[0]:
+                return [None] * len(values)
+            x = values[0]
+            idx = tuple(self._expand_spec(values, x.ndim))
+            return [self._subscript_vjp(x, idx, g)] + [None] * (len(values) - 1)
         if not needs[0]:
             return [None, None]
         x, index = values
         dim = self.dim % x.ndim
+        pos_index = torch.where(index < 0, index + x.shape[dim], index)
         g = g.reshape(*x.shape[:dim], index.numel(), *x.shape[dim + 1:])
         grad = torch.zeros(x.shape, dtype=g.dtype, device=g.device)
-        grad.index_add_(dim, index.reshape(-1), g)
+        grad.index_add_(dim, pos_index.reshape(-1), g)
         return [grad, None]
 
     _align_arguments = False
+
+    def _batched_subscript_plan(self, values, flags, unbatched_ndims):
+        x = values[0]
+        n_chains = next(v.shape[0] for v, f in zip(values, flags) if f)
+        if not flags[0]:
+            x = x.unsqueeze(0).expand(n_chains, *x.shape)
+        expanded = self._expand_spec(values, unbatched_ndims[0], flags=flags)
+        if not any(flags[1:]):
+            return x, (slice(None), *expanded), None
+        fancy_pos = [i for i, item in enumerate(expanded) if isinstance(item, torch.Tensor)]
+        bshape = torch.broadcast_shapes(*(expanded[i].shape for i in fancy_pos))
+        idx_rank = len(bshape) - 1
+        chain = torch.arange(n_chains, device=x.device).reshape(n_chains, *([1] * idx_rank))
+        batched_idx = (chain, *expanded)
+        contiguous = fancy_pos == list(range(fancy_pos[0], fancy_pos[-1] + 1))
+        k_before = sum(1 for item in expanded[:fancy_pos[0]] if isinstance(item, slice) or item is None)
+        if not contiguous or k_before == 0:
+            return x, batched_idx, None
+        raw_ndim = x[batched_idx].ndim
+        perm = (
+            [0]
+            + list(range(1 + idx_rank, 1 + idx_rank + k_before))
+            + list(range(1, 1 + idx_rank))
+            + list(range(1 + idx_rank + k_before, raw_ndim))
+        )
+        return x, batched_idx, perm
 
     def _gather_layout(self, values, flags, unbatched_ndims):
         x, index = values
@@ -797,25 +1305,41 @@ class Index(_Block):
         return moved, chain, permutation, dim
 
     def _compute_batched(self, values, flags, unbatched_ndims):
+        if self._is_subscript:
+            x, batched_idx, perm = self._batched_subscript_plan(values, flags, unbatched_ndims)
+            out = x[batched_idx]
+            return out.permute(perm) if perm is not None else out
         x, index = values
         if not flags[1]:
             rank = unbatched_ndims[0]
             dim = (self.dim % rank - rank) % x.ndim
-            out = torch.index_select(x, dim, index.reshape(-1))
+            pos_index = torch.where(index < 0, index + x.shape[dim], index)
+            out = torch.index_select(x, dim, pos_index.reshape(-1))
             return out.reshape(*x.shape[:dim], *index.shape, *x.shape[dim + 1:])
         moved, chain, permutation, _ = self._gather_layout(values, flags, unbatched_ndims)
         return moved[chain, index].permute(permutation)
 
     def _arg_grads_batched(self, g, values, out, needs, flags, unbatched_ndims):
+        if self._is_subscript:
+            if not needs[0] or not flags[0]:
+                return [None] * len(values)
+            x, batched_idx, perm = self._batched_subscript_plan(values, flags, unbatched_ndims)
+            if perm is not None:
+                inv = [0] * len(perm)
+                for position, source in enumerate(perm):
+                    inv[source] = position
+                g = g.permute(inv)
+            return [self._subscript_vjp(x, batched_idx, g)] + [None] * (len(values) - 1)
         if not needs[0] or not flags[0]:
             return [None, None]
         x, index = values
         if not flags[1]:
             rank = unbatched_ndims[0]
             dim = (self.dim % rank - rank) % x.ndim
+            pos_index = torch.where(index < 0, index + x.shape[dim], index)
             g = g.reshape(*x.shape[:dim], index.numel(), *x.shape[dim + 1:])
             grad = torch.zeros(x.shape, dtype=g.dtype, device=g.device)
-            grad.index_add_(dim, index.reshape(-1), g)
+            grad.index_add_(dim, pos_index.reshape(-1), g)
             return [grad, None]
         moved, chain, permutation, dim = self._gather_layout(values, flags, unbatched_ndims)
         inverse = [0] * len(permutation)

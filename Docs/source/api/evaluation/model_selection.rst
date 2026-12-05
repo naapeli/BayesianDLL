@@ -1,7 +1,7 @@
 Model Comparison and Predictive Checks
-=======================================
+======================================
 
-Predictive information criteria (PSIS-LOO, WAIC), model stacking weights, and posterior predictive p-values.
+Information criteria (PSIS-LOO, WAIC), model comparison, and posterior predictive checks.
 
 .. currentmodule:: BayesianDLL.Evaluation
 

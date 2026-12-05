@@ -1,11 +1,19 @@
 Multivariate Distributions
 ==========================
 
-Multivariate probability distributions over vector and matrix random variables.
+Distributions over vector and matrix random variables.
 
 .. currentmodule:: BayesianDLL.Distributions
 
 .. autoclass:: MultivariateNormal
+   :members:
+   :show-inheritance:
+
+.. autoclass:: MultivariateStudentT
+   :members:
+   :show-inheritance:
+
+.. autoclass:: ZeroSumNormal
    :members:
    :show-inheritance:
 

@@ -1,7 +1,7 @@
 Sampling Results and Statistics
 ===============================
 
-Data containers holding MCMC traces, predictive draws, and step diagnostics.
+Containers for MCMC traces, predictive draws, and sampler diagnostics.
 
 .. currentmodule:: BayesianDLL.Samplers
 

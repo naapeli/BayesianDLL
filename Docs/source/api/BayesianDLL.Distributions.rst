@@ -1,9 +1,8 @@
 Distributions
 =============
 
-BayesianDLL probability distributions define the prior and likelihood components of probabilistic models.
-Every distribution provides methods to evaluate log densities (and their hand-written analytical gradients),
-to sample prior or posterior values ancestrally, and to map between constrained support and unconstrained spaces.
+Probability distributions for priors and likelihoods, with analytical
+log-density gradients, ancestral sampling, and support transforms.
 
 Base Distribution
 -----------------

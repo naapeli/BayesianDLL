@@ -9,8 +9,8 @@ from BayesianDLL import Model, ObservedParameter, RandomParameter, plate
 from BayesianDLL.Deterministic import Exp, Index
 from BayesianDLL.Distributions import (
     ContinuousOrdered, ContinuousPositive, Dirichlet, Exponential, HalfNormal, Mixture, Normal, Ordered,
-    OrderedTransform,
 )
+from BayesianDLL.Distributions.Transforms import OrderedTransform
 from BayesianDLL.Evaluation import gelman_rubin
 
 

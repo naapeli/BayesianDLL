@@ -1,7 +1,7 @@
 Evaluation and Diagnostics
 ==========================
 
-Convergence diagnostics, posterior summaries, model comparison criteria, and predictive check visualization.
+Convergence diagnostics, posterior summaries, model comparison, and plotting.
 
 .. toctree::
    :maxdepth: 2

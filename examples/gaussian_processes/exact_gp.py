@@ -77,7 +77,7 @@ with Model() as model:
 # the chains then disagree (R-hat far above 1). We therefore move the model to
 # its MAP first and start the four chains close to it.
 
-model.find_MAP(lr=0.05, epochs=300, verbose=False)
+model.find_map(lr=0.05, epochs=300, verbose=False)
 start = time.perf_counter()
 trace = model.sample(500, 300, n_chains=4, init_scale=0.1, seed=0, progress_bar=False)
 elapsed = time.perf_counter() - start

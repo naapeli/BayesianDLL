@@ -19,7 +19,7 @@ in how they treat what ``u`` cannot explain:
 
 Here 400 noisy observations of a 1-D function are fitted with ``m = 10``
 fixed, evenly spaced inducing inputs. Each method's hyperparameters are set
-to a type-II MAP estimate (``find_MAP`` maximises the method's marginal
+to a type-II MAP estimate (``find_map`` maximises the method's marginal
 likelihood times weak log-normal priors), and the four fits are compared
 with the exact GP. NUTS then samples the VFE hyperparameter posterior, and
 a last section adds a learned ``LinearMean`` for data with a trend.
@@ -84,7 +84,7 @@ fits = {}
 for method in ("exact", "vfe", "dtc", "fitc"):
     model, f = build(method)
     start = time.perf_counter()
-    model.find_MAP(lr=0.05, epochs=250, verbose=False)
+    model.find_map(lr=0.05, epochs=250, verbose=False)
     elapsed = time.perf_counter() - start
     fits[method] = (model, f)
     l_val = model.deterministic_params["lengthscale"].constrained_value.item()
@@ -162,7 +162,7 @@ plt.show()
 # upward trend, ``y + 0.35 x``, and the model is fitted twice with VFE: with
 # the default zero mean and with ``LinearMean(slope, intercept)``, whose
 # slope and intercept are ordinary ``RandomParameter`` nodes with weak priors,
-# estimated by ``find_MAP`` together with the kernel hyperparameters (NUTS
+# estimated by ``find_map`` together with the kernel hyperparameters (NUTS
 # would sample them in the same way, and the predictive reads them from the
 # trace draw by draw).
 #
@@ -195,7 +195,7 @@ def build_trend(learned_mean):
 fig, axes = plt.subplots(1, 2, figsize=(12, 4), sharey=True, layout="constrained")
 for ax, learned_mean in zip(axes, (False, True)):
     model, f = build_trend(learned_mean)
-    model.find_MAP(lr=0.05, epochs=250, verbose=False)
+    model.find_map(lr=0.05, epochs=250, verbose=False)
     title = "zero mean"
     if learned_mean:
         s_val = model.params["slope"].constrained_value.item()

@@ -14,6 +14,7 @@ from loky import get_reusable_executor
 from ._NUTS import NUTS
 from ._Metropolis import Metropolis, FiniteGibbs, has_finite_support
 from ._Slice import Slice
+from ._EllipticalSlice import EllipticalSlice
 from ._result import SamplingResult, PredicativeResult, SampleStats
 from .._active_model._active_model import get_active_model
 from ..Evaluation import gelman_rubin
@@ -22,9 +23,20 @@ from ..Evaluation._pointwise import pointwise_log_likelihood_plan, pointwise_log
 from ..Distributions._state_space import JointStateSpace
 
 
-_SAMPLER_CLASSES = {"nuts": NUTS, "metropolis": Metropolis, "gibbs": FiniteGibbs, "slice": Slice}
+_SAMPLER_CLASSES = {
+    "nuts": NUTS,
+    "metropolis": Metropolis,
+    "gibbs": FiniteGibbs,
+    "slice": Slice,
+    "elliptical_slice": EllipticalSlice,
+}
+_VALID_SAMPLERS = frozenset({"auto", *_SAMPLER_CLASSES})
 # Constructor arguments supplied by the library itself, not by sampler_params.
-_INTERNAL_ARGUMENTS = {"self", "log_target", "gradient", "inverse_transformation", "state_space", "elementwise_log_target"}
+_INTERNAL_ARGUMENTS = {
+    "self", "log_target", "gradient", "inverse_transformation", "state_space", "elementwise_log_target",
+    "log_likelihood", "prior_mean", "prior_cov", "prior_scale_tril", "prior_precision",
+    "prior_sample_fn", "prior_fn", "log_prior",
+}
 
 
 def _tunable_arguments(cls):
@@ -49,9 +61,182 @@ def _filter_sampler_params(cls, sampler_params):
     return {name: value for name, value in sampler_params.items() if name in accepted}
 
 
+def _normalize_sampler_name(sampler):
+    return "auto" if sampler is None else sampler
+
+
+def _gaussian_prior_error(model, name):
+    from ..Distributions._distributions import Normal, MultivariateNormal
+    from ..TimeSeries._priors import GaussianRandomWalk, AR
+
+    param = model.params[name]
+    dist = param.distribution
+    if not dist.transformed_state_space.is_continuous():
+        return (
+            f"The elliptical slice sampler can only be used with continuous Gaussian parameters, "
+            f"but '{name}' is discrete."
+        )
+    if name in getattr(model, "_enumeration_group_of", {}):
+        return (
+            f"The elliptical slice sampler cannot be used on '{name}' because its prior depends "
+            f"on a marginalized parameter."
+        )
+    if isinstance(dist, AR):
+        if dist.init != "stationary":
+            return (
+                f"The elliptical slice sampler requires a stationary AR prior (init='stationary'), "
+                f"got init='{dist.init}' for '{name}'."
+            )
+        return None
+    if isinstance(dist, (Normal, MultivariateNormal, GaussianRandomWalk)):
+        return None
+    return (
+        f"The elliptical slice sampler requires a Gaussian prior "
+        f"(Normal, MultivariateNormal, GaussianRandomWalk, or stationary AR), "
+        f"but '{name}' has {type(dist).__name__}."
+    )
+
+
+def _partition_ess_blocks(model, ess_names):
+    """Group ESS parameters into blocks whose priors have no dependencies on each other."""
+    if len(ess_names) <= 1:
+        return [ess_names] if ess_names else []
+    import networkx as nx
+    if not model._compiled:
+        model.compile()
+    ess_set = set(ess_names)
+    ordered = [name for name in model._topo_order if name in ess_set]
+    for name in ess_names:
+        if name not in ordered:
+            ordered.append(name)
+    ancestors = {name: (nx.ancestors(model.graph, name) & ess_set) for name in ordered}
+    groups = []
+    for name in ordered:
+        for group in groups:
+            if not (ancestors[name] & set(group)):
+                group.append(name)
+                break
+        else:
+            groups.append([name])
+    return groups
+
+
+def _validate_ess_block(model, param_names):
+    import networkx as nx
+    if not model._compiled:
+        model.compile()
+    for name in param_names:
+        err = _gaussian_prior_error(model, name)
+        if err is not None:
+            raise ValueError(err)
+    if len(param_names) > 1:
+        block_set = set(param_names)
+        for name in param_names:
+            deps = nx.ancestors(model.graph, name) & block_set
+            if deps:
+                raise ValueError(
+                    f"Parameters in an elliptical slice sampling block must have conditionally independent "
+                    f"priors given parameters outside the block, but '{name}' depends on {sorted(deps)}."
+                )
+
+
+def _build_ess_prior_fn(model, param_names, slices):
+    """Build a callable returning ``(mu_flat, nu_flat)`` for an ESS block given current parent values."""
+    from ..Distributions._distributions import Normal, MultivariateNormal, _as_float as dist_as_float
+    from ..Distributions._resolve import resolve
+    from ..TimeSeries._priors import GaussianRandomWalk, AR
+
+    specs = []
+    for name in param_names:
+        param = model.params[name]
+        shape = slices[name][2]
+        dtype = param.unconstrained_value.dtype
+        device = param.unconstrained_value.device
+        specs.append((name, param.distribution, shape, dtype, device))
+
+    mvn_cache = {}
+    ar_cache = {}
+
+    def _broadcast_batch(tensor, batch, dtype, device):
+        t = tensor.to(dtype=dtype, device=device)
+        if t.numel() == 1:
+            return t.reshape(()).expand(batch)
+        return t.expand(batch)
+
+    def prior_fn():
+        mus = []
+        nus = []
+        for name, dist, shape, dtype, device in specs:
+            if isinstance(dist, Normal):
+                mu = torch.as_tensor(resolve(dist.mu), dtype=dtype, device=device).expand(shape)
+                sigma = torch.as_tensor(resolve(dist.sigma), dtype=dtype, device=device).expand(shape)
+                nu = sigma * torch.randn(shape, dtype=dtype, device=device)
+            elif isinstance(dist, MultivariateNormal):
+                batch = shape[:-1]
+                dim = shape[-1]
+                if not dist.parameters and name in mvn_cache:
+                    mu, L = mvn_cache[name]
+                else:
+                    mu, L = dist._params()
+                    mu = mu.to(dtype=dtype, device=device).expand(shape)
+                    L = L.to(dtype=dtype, device=device).expand(*batch, dim, dim)
+                    if not dist.parameters:
+                        mvn_cache[name] = (mu, L)
+                eps = torch.randn(*batch, dim, 1, dtype=dtype, device=device)
+                nu = (L @ eps).squeeze(-1)
+            elif isinstance(dist, GaussianRandomWalk):
+                T = shape[-1]
+                batch = shape[:-1]
+                sigma, drift, init_mu, s0 = dist._params()
+                sigma = _broadcast_batch(sigma, batch, dtype, device)
+                drift = _broadcast_batch(drift, batch, dtype, device)
+                init_mu = _broadcast_batch(init_mu, batch, dtype, device)
+                s0 = _broadcast_batch(s0, batch, dtype, device)
+                t = torch.arange(T, dtype=dtype, device=device)
+                mu = (init_mu.unsqueeze(-1) + drift.unsqueeze(-1) * t).expand(shape)
+                scale = torch.cat(
+                    [s0.unsqueeze(-1).expand(*batch, 1), sigma.unsqueeze(-1).expand(*batch, T - 1)],
+                    dim=-1,
+                )
+                eps = torch.randn(*batch, T, dtype=dtype, device=device)
+                nu = torch.cumsum(scale * eps, dim=-1)
+            elif isinstance(dist, AR):
+                T = shape[-1]
+                batch = shape[:-1]
+                p = dist.order
+                if not dist.parameters and name in ar_cache:
+                    phi_b, sig_b, mu, chol = ar_cache[name]
+                else:
+                    phi, sigma, mu_val = dist_as_float(dist.coefficients, dist.sigma, dist.mu)
+                    phi_b = phi.to(dtype=dtype, device=device).expand(*batch, p)
+                    sig_b = _broadcast_batch(sigma, batch, dtype, device)
+                    _, Gam, ok = dist._stationary_part(phi_b, sig_b)
+                    if not bool(ok.all()):
+                        raise ValueError(f"AR prior for '{name}' requires stationary coefficients.")
+                    chol = torch.linalg.cholesky(Gam).to(dtype=dtype, device=device).expand(*batch, p, p)
+                    mu = _broadcast_batch(mu_val, batch, dtype, device).unsqueeze(-1).expand(shape)
+                    if not dist.parameters:
+                        ar_cache[name] = (phi_b, sig_b, mu, chol)
+                eps0 = torch.randn(*batch, p, 1, dtype=dtype, device=device)
+                z = [(chol @ eps0).squeeze(-1)[..., i] for i in range(p)]
+                z = z[:T]
+                for _ in range(p, T):
+                    nxt = sum(phi_b[..., j] * z[-1 - j] for j in range(p)) + sig_b * torch.randn_like(sig_b)
+                    z.append(nxt)
+                nu = torch.stack(z, dim=-1)
+            else:
+                raise ValueError(f"Unsupported distribution for elliptical slice sampling: {type(dist).__name__}")
+            mus.append(mu.reshape(-1))
+            nus.append(nu.reshape(-1))
+        return torch.cat(mus, dim=0), torch.cat(nus, dim=0)
+
+    return prior_fn
+
+
 def _select_sampler(log_target, state_space, gradient=None, sampler="auto", sampler_params=None, elementwise_log_target=None):
     if sampler_params is None:
         sampler_params = {}
+    sampler = _normalize_sampler_name(sampler)
 
     is_continuous = state_space.is_continuous()
     is_discrete = state_space.is_discrete()
@@ -78,6 +263,10 @@ def _select_sampler(log_target, state_space, gradient=None, sampler="auto", samp
         if not is_continuous:
             raise RuntimeError("A distribution is incompatable with the chosen sampler. The slice sampler can only be used with continuous distributions.")
         instance = Slice(log_target, state_space, **_filter_sampler_params(Slice, sampler_params))
+    elif sampler == "elliptical_slice":
+        if not is_continuous:
+            raise RuntimeError("A distribution is incompatable with the chosen sampler. The elliptical slice sampler can only be used with continuous distributions.")
+        instance = EllipticalSlice(log_target, **_filter_sampler_params(EllipticalSlice, sampler_params))
     elif sampler == "gibbs":
         if not (is_discrete and has_finite_support(state_space)):
             raise RuntimeError("The finite Gibbs sampler can only be used with discrete distributions with a finite support.")
@@ -98,22 +287,36 @@ def _sampler_name(sampler):
         return "metropolis"
     if isinstance(sampler, Slice):
         return "slice"
+    if isinstance(sampler, EllipticalSlice):
+        return "elliptical_slice"
     return type(sampler).__name__
 
 
 def _block_sampler_type(model, param_names, sampler_type, state_space, is_continuous):
     """The sampler of a block: ``sampler_type`` or, for ``"auto"``, the one its parameters request."""
+    sampler_type = _normalize_sampler_name(sampler_type)
     if sampler_type != "auto":
         return sampler_type
-    requested = [model.params[name].sampler for name in param_names]
+    requested = [_normalize_sampler_name(model.params[name].sampler) for name in param_names]
+    for req in requested:
+        if req not in _VALID_SAMPLERS:
+            raise ValueError(f"Unknown sampler '{req}' in block {param_names}. Expected one of {sorted(_VALID_SAMPLERS)}.")
     if is_continuous:
         if "metropolis" in requested:
             return "metropolis"
         if "slice" in requested:
             return "slice"
+        if "elliptical_slice" in requested:
+            return "elliptical_slice"
+        if "gibbs" in requested:
+            raise ValueError(f"The finite Gibbs sampler can only be used with discrete parameters: {param_names}")
         return "nuts"
     if "slice" in requested:
         raise ValueError(f"The slice sampler can only be used with continuous parameters: {param_names}")
+    if "elliptical_slice" in requested:
+        raise ValueError(f"The elliptical slice sampler can only be used with continuous Gaussian parameters: {param_names}")
+    if "nuts" in requested:
+        raise ValueError(f"The NUTS sampler can only be used with continuous parameters: {param_names}")
     if "metropolis" in requested or not has_finite_support(state_space):
         return "metropolis"
     return "gibbs"
@@ -153,30 +356,62 @@ def _default_block_specs(model):
     """Default Gibbs blocks: ``[(param_names, sampler_type), ...]``."""
     nuts_names = []
     slice_names = []
+    ess_names = []
     continuous_metropolis_names = []
     gibbs_names = []
     discrete_metropolis_names = []
     for name, p in model.params.items():
         space = p.distribution.transformed_state_space
-        requested = p.sampler
+        requested = _normalize_sampler_name(p.sampler)
+        if requested not in _VALID_SAMPLERS:
+            raise ValueError(f"Unknown sampler '{requested}' for parameter '{name}'. Expected one of {sorted(_VALID_SAMPLERS)}.")
         if space.is_continuous():
             if requested in ("auto", "nuts"):
                 nuts_names.append(name)
             elif requested == "slice":
                 slice_names.append(name)
-            else:
+            elif requested == "elliptical_slice":
+                ess_names.append(name)
+            elif requested == "metropolis":
                 continuous_metropolis_names.append(name)
+            else:
+                raise ValueError(f"The '{requested}' sampler cannot be used with continuous parameter '{name}'.")
         elif requested == "slice":
             raise ValueError(f"The slice sampler can only be used with continuous parameters, but '{name}' is discrete.")
+        elif requested == "elliptical_slice":
+            raise ValueError(f"The elliptical slice sampler can only be used with continuous Gaussian parameters, but '{name}' is discrete.")
+        elif requested == "nuts":
+            raise ValueError(f"The NUTS sampler can only be used with continuous parameters, but '{name}' is discrete.")
         elif requested in ("auto", "gibbs") and has_finite_support(space):
             gibbs_names.append(name)
+        elif requested == "gibbs":
+            raise ValueError(f"The finite Gibbs sampler requires finite support, but '{name}' does not have finite support.")
         else:
             discrete_metropolis_names.append(name)
     specs = [
-        (nuts_names, "nuts"), (slice_names, "slice"), (continuous_metropolis_names, "metropolis"),
-        (gibbs_names, "gibbs"), (discrete_metropolis_names, "metropolis"),
+        (nuts_names, "nuts"),
+        (slice_names, "slice"),
+        *[(group, "elliptical_slice") for group in _partition_ess_blocks(model, ess_names)],
+        (continuous_metropolis_names, "metropolis"),
+        (gibbs_names, "gibbs"),
+        (discrete_metropolis_names, "metropolis"),
     ]
     return [(names, kind) for names, kind in specs if names]
+
+
+def _resolve_block_param_names(model, param_names):
+    """Resolve parameter names, mapping a ``LatentGP`` name to its latent parameter."""
+    raw_names = [param_names] if isinstance(param_names, str) or hasattr(param_names, "name") else list(param_names)
+    resolved = []
+    for item in raw_names:
+        name = item.name if hasattr(item, "name") else item
+        if name not in model.params and name in getattr(model, "deterministic_params", {}):
+            det = model.deterministic_params[name]
+            gp_latent = getattr(det, "gp_latent", None)
+            if gp_latent is not None and gp_latent.name in model.params:
+                name = gp_latent.name
+        resolved.append(name)
+    return resolved
 
 
 class SamplingBlock:
@@ -195,18 +430,19 @@ class SamplingBlock:
     param_names : str or list of str
         The random parameters of the block, all continuous or all discrete.
         Enumerated parameters cannot be sampled.
-    sampler_type : {"auto", "nuts", "metropolis", "slice", "gibbs"}, default "auto"
+    sampler_type : {"auto", "nuts", "metropolis", "slice", "elliptical_slice", "gibbs"}, default "auto"
         The block's sampler. ``"auto"`` takes the sampler the parameters
-        request (``"metropolis"`` before ``"slice"``), else NUTS for continuous
-        blocks and the finite Gibbs sampler for discrete blocks with finite
-        support (Metropolis otherwise).
+        request (``"metropolis"`` before ``"slice"`` before
+        ``"elliptical_slice"``), else NUTS for continuous blocks and the finite
+        Gibbs sampler for discrete blocks with finite support (Metropolis
+        otherwise).
     sampler_params : dict, optional
         Sampler settings; they override the parameters' own ``sampler_params``.
     """
 
     def __init__(self, model, param_names, sampler_type="auto", sampler_params=None):
         self.model = model
-        self.param_names = [param_names] if isinstance(param_names, str) else list(param_names)
+        self.param_names = _resolve_block_param_names(model, param_names)
         self.sampler_params = sampler_params or {}
 
         # Check parameter existence
@@ -268,38 +504,71 @@ class SamplingBlock:
         numerical_errors = (ValueError, RuntimeError, OverflowError, ZeroDivisionError)
         self._evaluated = False
 
-        def log_target(theta_flat):
-            self.unpack_and_set(theta_flat)
-            if not self._evaluated:
-                value = self.block_log_prob()
-                self._evaluated = True
-                return value
-            try:
-                return self.block_log_prob()
-            except numerical_errors:
-                return torch.tensor(-float("inf"), dtype=theta_flat.dtype, device=theta_flat.device)
+        if self.sampler_type == "elliptical_slice":
+            _validate_ess_block(model, self.param_names)
+            block_set = set(self.param_names)
+            prior_terms = [model.params[name] for name in self.param_names]
+            downstream_random = [p for p in self._random_terms if p.name not in block_set]
 
-        gradient = None
-        if self.is_continuous:
-            def gradient(theta_flat):
+            def log_likelihood(theta_flat):
                 self.unpack_and_set(theta_flat)
                 if not self._evaluated:
-                    grads_dict = self.model.joint_grad_log_prob(self.param_names, nodes=self._grad_nodes)
-                else:
-                    try:
-                        grads_dict = self.model.joint_grad_log_prob(self.param_names, nodes=self._grad_nodes)
-                    except numerical_errors:
-                        return torch.full_like(theta_flat, float("nan"))
-                grads = [grads_dict[name].reshape(-1) for name in self.param_names]
-                return torch.cat(grads, dim=0)
+                    value = self.model._log_prob_of_terms(downstream_random, self._observed_terms)
+                    self._evaluated = True
+                    return value
+                try:
+                    return self.model._log_prob_of_terms(downstream_random, self._observed_terms)
+                except numerical_errors:
+                    return torch.tensor(-float("inf"), dtype=theta_flat.dtype, device=theta_flat.device)
 
-        self.sampler = _select_sampler(
-            log_target=log_target,
-            state_space=state_space,
-            gradient=gradient,
-            sampler=self.sampler_type,
-            sampler_params=merged_params,
-        )
+            def log_prior(theta_flat):
+                self.unpack_and_set(theta_flat)
+                try:
+                    return self.model._log_prob_of_terms(prior_terms, [])
+                except numerical_errors:
+                    return torch.tensor(-float("inf"), dtype=theta_flat.dtype, device=theta_flat.device)
+
+            prior_fn = _build_ess_prior_fn(model, self.param_names, self.slices)
+            self.sampler = EllipticalSlice(
+                log_likelihood=log_likelihood,
+                prior_fn=prior_fn,
+                log_prior=log_prior,
+                **_filter_sampler_params(EllipticalSlice, merged_params),
+            )
+            self.sampler.init_sampler()
+        else:
+            def log_target(theta_flat):
+                self.unpack_and_set(theta_flat)
+                if not self._evaluated:
+                    value = self.block_log_prob()
+                    self._evaluated = True
+                    return value
+                try:
+                    return self.block_log_prob()
+                except numerical_errors:
+                    return torch.tensor(-float("inf"), dtype=theta_flat.dtype, device=theta_flat.device)
+
+            gradient = None
+            if self.is_continuous:
+                def gradient(theta_flat):
+                    self.unpack_and_set(theta_flat)
+                    if not self._evaluated:
+                        grads_dict = self.model.joint_grad_log_prob(self.param_names, nodes=self._grad_nodes)
+                    else:
+                        try:
+                            grads_dict = self.model.joint_grad_log_prob(self.param_names, nodes=self._grad_nodes)
+                        except numerical_errors:
+                            return torch.full_like(theta_flat, float("nan"))
+                    grads = [grads_dict[name].reshape(-1) for name in self.param_names]
+                    return torch.cat(grads, dim=0)
+
+            self.sampler = _select_sampler(
+                log_target=log_target,
+                state_space=state_space,
+                gradient=gradient,
+                sampler=self.sampler_type,
+                sampler_params=merged_params,
+            )
         self.sampler_type = _sampler_name(self.sampler)
         self._last_theta = None
         self._last_version = None
@@ -341,7 +610,8 @@ class SamplingBlock:
         return step_size, acc_prob, diverging
 
 
-def _build_blocks(model, blocks_spec=None, sampler_params=None):
+def _build_blocks(model, blocks_spec=None, sampler_params=None, sampler="auto"):
+    sampler = _normalize_sampler_name(sampler)
     if blocks_spec is not None:
         built_blocks = []
         covered = set()
@@ -349,9 +619,9 @@ def _build_blocks(model, blocks_spec=None, sampler_params=None):
             if isinstance(b, SamplingBlock):
                 block = b
             elif isinstance(b, (list, tuple)):
-                block = SamplingBlock(model, list(b), sampler_params=sampler_params)
-            elif isinstance(b, str):
-                block = SamplingBlock(model, [b], sampler_params=sampler_params)
+                block = SamplingBlock(model, list(b), sampler_type=sampler, sampler_params=sampler_params)
+            elif isinstance(b, str) or hasattr(b, "name"):
+                block = SamplingBlock(model, [b], sampler_type=sampler, sampler_params=sampler_params)
             else:
                 raise TypeError(f"Invalid block specification: {b}")
 
@@ -367,10 +637,25 @@ def _build_blocks(model, blocks_spec=None, sampler_params=None):
             raise ValueError(f"The following parameters were not included in any block: {missing}")
         return built_blocks
 
-    return [
-        SamplingBlock(model, names, sampler_type=kind, sampler_params=sampler_params)
-        for names, kind in _default_block_specs(model)
-    ]
+    if sampler == "auto":
+        return [
+            SamplingBlock(model, names, sampler_type=kind, sampler_params=sampler_params)
+            for names, kind in _default_block_specs(model)
+        ]
+
+    if not model.params:
+        return []
+    if sampler == "elliptical_slice":
+        all_names = list(model.params.keys())
+        for name in all_names:
+            err = _gaussian_prior_error(model, name)
+            if err is not None:
+                raise ValueError(err)
+        return [
+            SamplingBlock(model, group, sampler_type="elliptical_slice", sampler_params=sampler_params)
+            for group in _partition_ess_blocks(model, all_names)
+        ]
+    return [SamplingBlock(model, list(model.params.keys()), sampler_type=sampler, sampler_params=sampler_params)]
 
 
 def _chain_seeds(seed, n_chains):
@@ -379,14 +664,15 @@ def _chain_seeds(seed, n_chains):
     return [int(sequence.generate_state(1, dtype=np.uint64)[0] % (2 ** 63)) for sequence in sequences]
 
 
-def sample(n_samples, warmup_length, n_chains=4, model=None, progress_bar=True, init_scale=1, blocks=None, check_convergence=True, seed=None, log_likelihood=True, chain_method=None, device=None, trace_device="cpu", **sampler_params):
+def sample(n_samples, warmup_length, n_chains=4, model=None, progress_bar=True, init_scale=1, blocks=None, check_convergence=True, seed=None, log_likelihood=True, chain_method=None, device=None, trace_device="cpu", sampler="auto", **sampler_params):
     """Draw posterior samples from ``n_chains`` MCMC chains.
 
     The random parameters are updated in Gibbs blocks (by default one NUTS
     block for the continuous parameters, one finite Gibbs block for the
-    discrete parameters with finite support, and Metropolis or slice blocks
-    for the parameters that request them; see :class:`SamplingBlock`), each
-    block's sampler targeting the part of the log density that depends on it.
+    discrete parameters with finite support, and Metropolis, slice, or
+    elliptical slice blocks for the parameters that request them; see
+    :class:`SamplingBlock`), each block's sampler targeting the part of the log
+    density that depends on it.
     Every iteration ``m = 1, ..., warmup_length + n_samples`` steps every
     block once. The ``warmup_length`` iterations ``m <= warmup_length`` adapt
     the samplers and are not recorded; the ``n_samples`` iterations
@@ -430,6 +716,11 @@ def sample(n_samples, warmup_length, n_chains=4, model=None, progress_bar=True, 
         Device to execute sampling on (e.g. ``"cpu"`` or ``"cuda"``).
     trace_device : str or torch.device or None, default "cpu"
         Device to store traces and sample statistics on.
+    sampler : {"auto", "nuts", "metropolis", "slice", "elliptical_slice", "gibbs"}, default "auto"
+        Default sampler when ``blocks`` is not specified (or for blocks without
+        an explicit :class:`SamplingBlock`). ``"auto"`` uses each parameter's
+        ``sampler`` setting (NUTS for continuous, finite Gibbs for finite
+        discrete).
     **sampler_params
         Sampler settings passed to all blocks (e.g. ``delta=0.8``, ``max_depth=10``, or ``metric`` for NUTS).
 
@@ -491,6 +782,9 @@ def sample(n_samples, warmup_length, n_chains=4, model=None, progress_bar=True, 
     raises a ``TypeError``. Settings given to a parameter
     (``sampler_params``) apply to its block and are overridden by these.
     """
+    sampler = _normalize_sampler_name(sampler)
+    if sampler not in _VALID_SAMPLERS:
+        raise ValueError(f"Unknown sampler '{sampler}'. Expected one of {sorted(_VALID_SAMPLERS)}.")
     model = get_active_model() if model is None else model
     model._capture_training_data()
     if device is not None:
@@ -508,12 +802,32 @@ def sample(n_samples, warmup_length, n_chains=4, model=None, progress_bar=True, 
     # Decide how the enumerated parameters are summed out before starting the
     # workers, so a model that cannot be enumerated fails here.
     model.prepare_enumeration()
+    if blocks is None and sampler == "auto":
+        for name, p in model.params.items():
+            requested = _normalize_sampler_name(p.sampler)
+            if requested not in _VALID_SAMPLERS:
+                raise ValueError(f"Unknown sampler '{requested}' for parameter '{name}'. Expected one of {sorted(_VALID_SAMPLERS)}.")
+    if sampler == "elliptical_slice" and blocks is None:
+        for name in model.params:
+            err = _gaussian_prior_error(model, name)
+            if err is not None:
+                raise ValueError(err)
+
     if log_likelihood:
         log_likelihood_plan, log_likelihood_unavailable = pointwise_log_likelihood_plan(model)
     else:
         log_likelihood_plan, log_likelihood_unavailable = None, {}
 
+    uses_ess = (
+        sampler == "elliptical_slice"
+        or any(_normalize_sampler_name(p.sampler) == "elliptical_slice" for p in model.params.values())
+        or (blocks is not None and any(isinstance(b, SamplingBlock) and b.sampler_type == "elliptical_slice" for b in blocks))
+    )
     if chain_method == "vectorized":
+        if uses_ess:
+            raise RuntimeError("Elliptical slice sampling is not supported with chain_method='vectorized'; use chain_method='parallel'.")
+        if sampler != "auto" and blocks is None and model.params:
+            blocks = [SamplingBlock(model, list(model.params.keys()), sampler_type=sampler, sampler_params=sampler_params)]
         from ._vectorized import sample_vectorized
         (trace, det_trace, enumerated_probs, log_lik, divergences, acceptance_probabilities, step_sizes,
          sample_stats, max_depths) = sample_vectorized(
@@ -595,6 +909,7 @@ def sample(n_samples, warmup_length, n_chains=4, model=None, progress_bar=True, 
             [sampler_params]*n_chains,
             chain_seeds,
             [log_likelihood_plan]*n_chains,
+            [sampler]*n_chains,
         ))
     finally:
         if updater_thread is not None:
@@ -697,7 +1012,7 @@ def _check_hamiltonian_diagnostics(sample_stats, max_depths, n_samples, bfmi_thr
                 warn(f"{100 * saturated:.1f}% of the NUTS iterations for the parameters {block['params']} reached the maximum tree depth ({max_depth}). Consider increasing max_depth or reparametrizing the model.")
 
 
-def _sample_single_chain(chain, n_chains, model, initial_values, init_scale, n_samples, warmup_length, progress_bar, blocks_spec=None, shm_name=None, sampler_params=None, seed=None, log_likelihood_plan=None):
+def _sample_single_chain(chain, n_chains, model, initial_values, init_scale, n_samples, warmup_length, progress_bar, blocks_spec=None, shm_name=None, sampler_params=None, seed=None, log_likelihood_plan=None, sampler="auto"):
     torch.set_num_threads(1)
     if seed is not None:
         # Worker processes may be fresh or reused; seeding here makes each chain
@@ -709,7 +1024,7 @@ def _sample_single_chain(chain, n_chains, model, initial_values, init_scale, n_s
             value = value + init_scale * torch.randn_like(value)
         parameter.set_unconstrained_value(value)
 
-    blocks = _build_blocks(model, blocks_spec, sampler_params)
+    blocks = _build_blocks(model, blocks_spec, sampler_params, sampler=sampler)
     for block in blocks:
         if hasattr(block.sampler, "set_warmup_length"):
             # Warmup steps are the iterations m <= warmup_length (m starts at 1).
@@ -886,7 +1201,7 @@ def posterior_predicative(trace, n_samples=None, samples_per_step=20, model=None
     if trace is None:
         raise ValueError(
             "trace must be provided to posterior_predicative. "
-            "For point estimates (such as after find_MAP), pass model.point_trace()."
+            "For point estimates (such as after find_map), pass model.point_trace()."
         )
     model = get_active_model() if model is None else model
 

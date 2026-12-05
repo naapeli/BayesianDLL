@@ -26,11 +26,11 @@ that this form fails when every group is weakly informed. Here most groups
 have many observations, which pin their intercepts down and keep the
 funnel away. With the same settings the centered model samples without
 divergences in about half the time of the non-centered form
-(``Affine(z, loc=mu_alpha, scale=sigma_alpha)``) and with nearly three times
+(``mu_alpha + sigma_alpha * z``) and with nearly three times
 its smallest effective sample size. The covariate is
 standardised, so the intercepts are the group means at the average ``x``
-and are nearly uncorrelated with the slope. ``Index`` picks every
-observation's intercept and ``Linear`` adds the slope term.
+and are nearly uncorrelated with the slope. Indexing ``alpha[group_data]``
+picks every observation's intercept and ``x_data * beta`` adds the slope term.
 
 The figures show
 
@@ -47,8 +47,8 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Index, Linear
 from BayesianDLL.Distributions import HalfNormal, Normal
+from BayesianDLL.Evaluation import check_diagnostics
 
 
 torch.manual_seed(3)
@@ -76,7 +76,7 @@ with Model() as model:
     sigma = RandomParameter("sigma", HalfNormal(1.0))
 
     with plate("observations", x_data):
-        mean = Linear("mean", x_data, coefficients=beta, intercept=Index("alpha_obs", alpha, group_data))
+        mean = alpha[group_data] + x_data * beta
         ObservedParameter("y", Normal(mean, sigma), y)
 
 trace = model.sample(n_samples=500, warmup_length=500, n_chains=4, progress_bar=False, seed=0, delta=0.9,
@@ -84,6 +84,7 @@ trace = model.sample(n_samples=500, warmup_length=500, n_chains=4, progress_bar=
 summary = trace.summary()
 print(summary)
 print(f"divergent transitions: {sum(trace.divergences)}, largest R-hat: {summary['r_hat'].max():.3f}")
+print(check_diagnostics(trace))
 
 alpha_draws = trace["alpha"].flatten(0, 1)  # (S, J)
 beta_draws = trace["beta"].flatten(0, 1)  # (S, 1)

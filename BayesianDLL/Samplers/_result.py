@@ -372,6 +372,87 @@ class SamplingResult:
             res[name] = torch.quantile(flat, q=torch.as_tensor(q, dtype=flat.dtype, device=flat.device), dim=0)
         return res
 
+    _SERIALIZATION_VERSION = 1
+
+    def save(self, path) -> None:
+        """Save this :class:`SamplingResult` to ``path`` using :func:`torch.save`.
+
+        The saved payload is a plain dictionary of tensors and Python primitives
+        (format version, traces, diagnostics, sample statistics, enumerated
+        probabilities, pointwise log-likelihoods, and SMC metadata) so it can be
+        reloaded safely with ``weights_only=True`` via :meth:`load`.
+
+        Parameters
+        ----------
+        path : str, os.PathLike, or binary file-like
+            Destination file path or writable binary stream.
+        """
+        blocks = [] if self.sample_stats is None else self.sample_stats.blocks
+        payload = {
+            "format_version": self._SERIALIZATION_VERSION,
+            "trace": {str(k): torch.as_tensor(v).detach() for k, v in self.trace.items()},
+            "deterministic_trace": {str(k): torch.as_tensor(v).detach() for k, v in self.deterministic_trace.items()},
+            "divergences": [int(d) for d in self.divergences],
+            "acceptance_probabilities": [[float(a) for a in row] for row in self.acceptance_probabilities],
+            "step_sizes": [[float(s) for s in row] for row in self.step_sizes],
+            "sample_stats": [
+                {
+                    "params": [str(p) for p in block["params"]],
+                    "sampler": str(block["sampler"]),
+                    "stats": {str(k): torch.as_tensor(v).detach() for k, v in block["stats"].items()},
+                }
+                for block in blocks
+            ],
+            "enumerated_probs": {str(k): torch.as_tensor(v).detach() for k, v in self.enumerated_probs.items()},
+            "log_likelihood": {str(k): torch.as_tensor(v).detach() for k, v in self.log_likelihood.items()},
+            "log_likelihood_unavailable": {str(k): str(v) for k, v in self.log_likelihood_unavailable.items()},
+            "log_marginal_likelihood": None if self.log_marginal_likelihood is None else float(self.log_marginal_likelihood),
+            "beta_schedule": None if self.beta_schedule is None else [float(b) for b in self.beta_schedule],
+            "stage_ess": None if self.stage_ess is None else [float(e) for e in self.stage_ess],
+            "stage_acceptance": None if self.stage_acceptance is None else [float(a) for a in self.stage_acceptance],
+            "kernel": None if self.kernel is None else str(self.kernel),
+        }
+        torch.save(payload, path)
+
+    @classmethod
+    def load(cls, path, map_location="cpu") -> "SamplingResult":
+        """Load a :class:`SamplingResult` saved with :meth:`save`.
+
+        Parameters
+        ----------
+        path : str, os.PathLike, or binary file-like
+            Source file path or readable binary stream.
+        map_location : str, torch.device, callable, or dict, default "cpu"
+            Device remapping passed to :func:`torch.load`.
+
+        Returns
+        -------
+        SamplingResult
+            The reconstructed sampling result.
+        """
+        payload = torch.load(path, map_location=map_location, weights_only=True)
+        if not isinstance(payload, dict) or "format_version" not in payload:
+            raise ValueError("Invalid SamplingResult file: expected a serialized payload dictionary.")
+        version = payload["format_version"]
+        if version != cls._SERIALIZATION_VERSION:
+            raise ValueError(f"Unsupported SamplingResult format version: {version!r}.")
+        return cls(
+            trace=payload["trace"],
+            divergences=payload["divergences"],
+            acceptance_probabilities=payload["acceptance_probabilities"],
+            step_sizes=payload["step_sizes"],
+            deterministic_trace=payload.get("deterministic_trace"),
+            sample_stats=SampleStats(payload.get("sample_stats")),
+            enumerated_probs=payload.get("enumerated_probs"),
+            log_likelihood=payload.get("log_likelihood"),
+            log_likelihood_unavailable=payload.get("log_likelihood_unavailable"),
+            log_marginal_likelihood=payload.get("log_marginal_likelihood"),
+            beta_schedule=payload.get("beta_schedule"),
+            stage_ess=payload.get("stage_ess"),
+            stage_acceptance=payload.get("stage_acceptance"),
+            kernel=payload.get("kernel"),
+        )
+
     def __repr__(self):
         params = list(self.trace.keys()) + list(self.deterministic_trace.keys())
         return f"SamplingResult(params={params}, divergences={self.divergences})"

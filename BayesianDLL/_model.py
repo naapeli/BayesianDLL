@@ -1216,7 +1216,7 @@ class Model:
         from .Samplers import sample as _sample
         return _sample(n_samples, warmup_length, n_chains=n_chains, model=self, progress_bar=progress_bar, init_scale=init_scale, blocks=blocks, seed=seed, **sampler_params)
 
-    def find_MAP(self, lr=1e-2, epochs=100, betas=(0.9, 0.999), callback_frequency=1, verbose=True):
+    def find_map(self, lr=1e-2, epochs=100, betas=(0.9, 0.999), callback_frequency=1, verbose=True):
         """Find the maximum a posteriori (MAP) estimate using Adam.
 
         Parameters
@@ -1237,8 +1237,90 @@ class Model:
         MAPResult
             Object containing mode parameters and convergence history.
         """
-        from .Variational import find_MAP as _find_MAP
-        return _find_MAP(self, lr=lr, epochs=epochs, betas=betas, callback_frequency=callback_frequency, verbose=verbose)
+        from .Variational import find_map as _find_map
+        return _find_map(self, lr=lr, epochs=epochs, betas=betas, callback_frequency=callback_frequency, verbose=verbose)
+
+    def laplace(
+        self,
+        epochs=1000,
+        lr=1e-2,
+        betas=(0.9, 0.999),
+        newton_steps=20,
+        hessian="fd",
+        family="full_rank",
+        fd_step=None,
+        jitter=1e-10,
+        tolerance=1e-9,
+        verbose=False,
+        params=None,
+        damping=1e-3,
+    ):
+        """Compute the Laplace approximation of the posterior in unconstrained space.
+
+        See :func:`~BayesianDLL.Variational.laplace` for parameter details.
+
+        Returns
+        -------
+        LaplaceApproximation
+            Fitted Gaussian guide centered at the MAP mode.
+        """
+        from .Variational import laplace as _laplace
+        return _laplace(
+            self,
+            epochs=epochs,
+            lr=lr,
+            betas=betas,
+            newton_steps=newton_steps,
+            hessian=hessian,
+            family=family,
+            fd_step=fd_step,
+            jitter=jitter,
+            tolerance=tolerance,
+            verbose=verbose,
+            params=params,
+            damping=damping,
+        )
+
+    def bbvi(
+        self,
+        guide,
+        n_samples=1,
+        epochs=100,
+        lr=1e-2,
+        betas=(0.9, 0.999),
+        clip_norm=10.0,
+        lrd=1.0,
+        callback_frequency=1,
+        verbose=True,
+        batch_size=None,
+        subsample_plate=None,
+        kl_annealing=None,
+    ):
+        """Fit a variational guide to this model with black-box variational inference.
+
+        See :func:`~BayesianDLL.Variational.bbvi` for parameter details.
+
+        Returns
+        -------
+        list[float]
+            Recorded ELBO values.
+        """
+        from .Variational import bbvi as _bbvi
+        return _bbvi(
+            self,
+            guide,
+            n_samples=n_samples,
+            epochs=epochs,
+            lr=lr,
+            betas=betas,
+            clip_norm=clip_norm,
+            lrd=lrd,
+            callback_frequency=callback_frequency,
+            verbose=verbose,
+            batch_size=batch_size,
+            subsample_plate=subsample_plate,
+            kl_annealing=kl_annealing,
+        )
     
     def _capture_training_data(self):
         """Remember the current data as the training data of nodes that condition predictions on it (GPs).

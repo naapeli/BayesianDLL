@@ -36,7 +36,6 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Model, ObservedParameter, RandomParameter
-from BayesianDLL.Deterministic import Multiply
 from BayesianDLL.Distributions import HalfNormal
 from BayesianDLL.Evaluation import summary
 from BayesianDLL.TimeSeries import StateSpace
@@ -75,13 +74,13 @@ print(f"{int(missing.sum())} of {T_obs} observations are missing")
 # The model and its posterior
 # ---------------------------
 # The initial state has a wide prior (``init_cov``, mean zero), since the series
-# is not stationary. ``Multiply`` squares the standard deviations.
+# is not stationary. Squaring the standard deviations with ``** 2`` builds ``Q`` and ``H``.
 eye = torch.eye(2, dtype=dtype)
 with Model() as model:
     slope_sd = RandomParameter("slope_sd", HalfNormal(0.5), shape=(1, 1))
     obs_sd = RandomParameter("obs_sd", HalfNormal(2.0), shape=(1, 1))
-    Q = Multiply("Q", slope_sd, slope_sd)
-    H = Multiply("H", obs_sd, obs_sd)
+    Q = slope_sd ** 2
+    H = obs_sd ** 2
     ObservedParameter(
         "y",
         StateSpace(transition, design, Q, observation_cov=H, selection=selection, init_cov=25.0 * eye),

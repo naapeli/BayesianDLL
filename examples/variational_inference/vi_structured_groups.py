@@ -18,11 +18,10 @@ factorises along their graph. Here the guide is
     q(\\mu)\\, q(\\tau)\\, q(\\theta \\mid \\mu, \\tau), \\qquad
     \\theta_j = \\mu + \\tau (a_j + b_j \\varepsilon_j),
 
-written with deterministic blocks whose arguments are guide latents and
-``VariationalParameter`` objects. ``tau`` gets a ``LogNormal`` entry, which
-describes ``tau`` itself. Draws are ancestral and exact (first ``mu`` and
-``tau``, then ``theta`` given them), and the ELBO gradient is
-reparameterised through the whole chain.
+written with operators on guide latents and ``VariationalParameter`` objects.
+``tau`` gets a ``LogNormal`` entry, which describes ``tau`` itself. Draws are
+ancestral and exact (first ``mu`` and ``tau``, then ``theta`` given them), and
+the ELBO gradient is reparameterised through the whole chain.
 
 The model is the eight schools model in its centered form,
 
@@ -42,9 +41,9 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Group, Guide, Model, ObservedParameter, RandomParameter, VariationalParameter
-from BayesianDLL.Deterministic import Add, Affine, Multiply
-from BayesianDLL.Distributions import HalfCauchy, LogNormal, LogTransform, Normal
-from BayesianDLL.Variational import BBVI
+from BayesianDLL.Distributions import HalfCauchy, LogNormal, Normal
+from BayesianDLL.Distributions.Transforms import LogTransform
+from BayesianDLL.Variational import bbvi
 
 torch.manual_seed(0)
 
@@ -62,7 +61,7 @@ with Model() as non_centered:
     mu_nc = RandomParameter("mu", Normal(0.0, 5.0))
     tau_nc = RandomParameter("tau", HalfCauchy(5.0))
     z = RandomParameter("z", Normal(0.0, 1.0), shape=(n_schools,))
-    theta_nc = Affine("theta", z, loc=mu_nc, scale=tau_nc)
+    theta_nc = mu_nc + tau_nc * z
     ObservedParameter("y", Normal(theta_nc, sigma), y)
 
 
@@ -70,8 +69,8 @@ with Model() as non_centered:
 # The structured guide
 # --------------------
 # ``Group(["mu", "tau", "theta"])`` lists the model latents that the block
-# defines; the deterministic nodes ``theta_shift``, ``theta_loc`` and
-# ``theta_scale`` belong to the group too. The group is independent of
+# defines; the intermediate deterministic nodes created by the expressions for
+# ``loc`` and ``scale`` belong to the group too. The group is independent of
 # everything outside it. Here it covers the whole model.
 
 
@@ -83,9 +82,8 @@ with Guide(model) as structured:
     with Group(["mu", "tau", "theta"]):
         q_mu = RandomParameter("mu", Normal(vp("mu_loc", 0.0), vp("mu_scale", 2.0, transform=LogTransform())))
         q_tau = RandomParameter("tau", LogNormal(vp("tau_loc", 1.0), vp("tau_scale", 0.5, transform=LogTransform())))
-        shift = Multiply("theta_shift", q_tau, vp("a", 0.0, (n_schools,)))
-        loc = Add("theta_loc", q_mu, shift)
-        scale = Multiply("theta_scale", q_tau, vp("b", 1.0, (n_schools,), transform=LogTransform()))
+        loc = q_mu + q_tau * vp("a", 0.0, (n_schools,))
+        scale = q_tau * vp("b", 1.0, (n_schools,), transform=LogTransform())
         RandomParameter("theta", Normal(loc, scale), shape=(n_schools,))
 
 mean_field = Guide(model, default_family="mean_field", init_scale=1.0)
@@ -94,7 +92,7 @@ histories, traces, seconds = {}, {}, {}
 for label, guide in (("mean-field", mean_field), ("structured", structured)):
     torch.manual_seed(1)
     start = time.perf_counter()
-    histories[label] = BBVI(model, guide, n_samples=2, epochs=2500, lr=0.02, lrd=0.999, callback_frequency=5, verbose=False)
+    histories[label] = bbvi(model, guide, n_samples=2, epochs=2500, lr=0.02, lrd=0.999, callback_frequency=5, verbose=False)
     seconds[label] = time.perf_counter() - start
     traces[label] = guide.sample(2000)
     print(f"{label:>10}: {seconds[label]:4.1f} s, final ELBO {sum(histories[label][-100:]) / 100:.2f}")
@@ -104,7 +102,8 @@ traces["NUTS"] = non_centered.sample(n_samples=300, warmup_length=300, n_chains=
 print(f"NUTS (non-centered): {sum(traces['NUTS'].divergences)} divergences")
 for label, trace in traces.items():
     log_tau = torch.log(trace["tau"]).flatten()
-    theta_1 = trace["theta"][..., 0].flatten()
+    theta_name = theta_nc.name if label == "NUTS" else "theta"
+    theta_1 = trace[theta_name][..., 0].flatten()
     print(f"{label:>10}: mean tau {trace['tau'].mean().item():5.2f}, sd log tau {log_tau.std().item():.2f}, "
           f"corr(log tau, |theta_1 - mu|) {torch.corrcoef(torch.stack([log_tau, (theta_1 - trace['mu'].flatten()).abs()]))[0, 1].item():+.2f}")
 
@@ -128,7 +127,8 @@ colors = {"mean-field": "C1", "structured": "C0", "NUTS": "black"}
 fig, axes = plt.subplots(1, 4, figsize=(15, 4), layout="constrained")
 for ax, label in zip(axes[:3], ("NUTS", "mean-field", "structured")):
     trace = traces[label]
-    deviation = (trace["theta"][..., 0] - trace["mu"][..., 0]).flatten()
+    theta_name = theta_nc.name if label == "NUTS" else "theta"
+    deviation = (trace[theta_name][..., 0] - trace["mu"][..., 0]).flatten()
     ax.scatter(torch.log(trace["tau"]).flatten(), deviation, s=3, alpha=0.25, color=colors[label])
     ax.set_xlim(-4, 4)
     ax.set_ylim(-30, 40)

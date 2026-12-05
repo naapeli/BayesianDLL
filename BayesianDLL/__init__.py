@@ -6,4 +6,4 @@ from .Deterministic import Linear
 from .Samplers import (
     sample, prior_predicative, posterior_predicative, SamplingResult, PredicativeResult, sample_smc,
 )
-from .Variational import find_MAP, MAPResult, Guide, Group, laplace_approximation
+from .Variational import find_map, MAPResult, Guide, Group, BaseGuide, bbvi, elbo, laplace, LaplaceApproximation

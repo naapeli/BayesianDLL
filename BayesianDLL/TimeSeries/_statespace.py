@@ -262,23 +262,69 @@ class StateSpace(Distribution):
         return {"log_likelihood": ll, "predicted_mean": mean, "predicted_cov": cov,
                 "innovations": (F @ u.unsqueeze(-1)).squeeze(-1), "innovation_cov": F}
 
-    def _simulate_states(self, s, n_samples, steps, a0, P0, offset, sample_shape):
+    def smooth(self, y):
+        """Run the Rauch-Tung-Striebel Kalman smoother on ``y`` of shape ``(..., N, k)``.
+
+        Returns a dict with ``log_likelihood`` ``(...)``, ``smoothed_mean`` ``(..., N, m)``,
+        ``smoothed_cov`` ``(..., N, m, m)``, ``filtered_mean`` ``(..., N, m)`` and
+        ``filtered_cov`` ``(..., N, m, m)``. Missing ``nan`` entries in ``y`` are integrated
+        out cleanly via the masked filter quantities.
+        """
+        ll, s = self._run(y)
+        sm_mean, sm_cov, filt_mean, filt_cov = _kalman.kalman_smooth(s["cache"], s["k_T"])
+        return {
+            "log_likelihood": ll,
+            "smoothed_mean": sm_mean,
+            "smoothed_cov": sm_cov,
+            "filtered_mean": filt_mean,
+            "filtered_cov": filt_cov,
+        }
+
+    def sample_states(self, y, n_samples=1):
+        """Draw exact posterior state trajectories :math:`\\alpha_{1:N} \\mid y_{1:N}` (Durbin-Koopman simulation smoother).
+
+        Simulates unconditional zero-mean, zero-offset trajectories :math:`(\\alpha^+, y^+)` from the
+        model covariances, masks :math:`y^+` at the missing positions of ``y``, and returns
+        :math:`\\hat{\\alpha} + \\alpha^+ - \\hat{\\alpha}^+` of shape ``(n_samples, *batch_shape, N, m)``.
+        Remains numerically exact even when state or observation covariances are singular.
+        """
+        _, s = self._run(y)
+        if not bool(s["stable"].all()):
+            raise ValueError("Sampling states with the stationary initial distribution needs a stable transition matrix.")
+        sm_mean, _, _, _ = _kalman.kalman_smooth(s["cache"], s["k_T"])
+        y_plus, alpha_plus = self._simulate_states(
+            s, n_samples, s["N"], torch.zeros_like(s["a1"]), s["P1"], None, None, return_states=True
+        )
+        alpha_plus_hat = _kalman.kalman_smooth_mean_batch(s["cache"], s["k_T"], s["k_mask"], y_plus)
+        return sm_mean.unsqueeze(0) + alpha_plus - alpha_plus_hat
+
+    def _simulate_states(self, s, n_samples, steps, a0, P0, offset, sample_shape, return_states=False):
         """Simulate ``steps`` observations starting from ``alpha ~ N(a0, P0)`` (shapes ``(*B, ...)``)."""
         B = s["B"]
         dtype, device = s["T"].dtype, s["T"].device
         m, k = s["T"].shape[-1], s["Z"].shape[-2]
+        if steps == 0:
+            ys = torch.empty(n_samples, *B, 0, k, dtype=dtype, device=device)
+            if return_states:
+                return ys, torch.empty(n_samples, *B, 0, m, dtype=dtype, device=device)
+            return ys
         Lp, Lq, Lh = _psd_sqrt(P0), _psd_sqrt(s["Q"]), _psd_sqrt(s["H"])
         R, Tm, Z = s["R"], s["T"], s["Z"]
         r = Lq.shape[-1]
         alpha = a0 + _mv(Lp, torch.randn(n_samples, *B, m, dtype=dtype, device=device))
-        out = []
+        out, states = [], []
         for t in range(steps):
+            if return_states:
+                states.append(alpha)
             y = _mv(Z, alpha) + _mv(Lh, torch.randn(n_samples, *B, k, dtype=dtype, device=device))
             if offset is not None:
                 y = y + offset[..., t, :]
             out.append(y)
             alpha = _mv(Tm, alpha) + _mv(R @ Lq, torch.randn(n_samples, *B, r, dtype=dtype, device=device))
-        return torch.stack(out, dim=-2)
+        ys = torch.stack(out, dim=-2)
+        if return_states:
+            return ys, torch.stack(states, dim=-2)
+        return ys
 
     def sample(self, n_samples=1, _reparametrization_trick_grad=False):
         """Simulate series of shape ``(n_samples, *batch_shape, T, k)`` from the model (unconditionally)."""

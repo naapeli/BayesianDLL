@@ -1,11 +1,15 @@
 Convergence Diagnostics and Summaries
-======================================
+=====================================
 
-Statistical diagnostics assessing MCMC convergence, chain mixing, effective sample sizes, and Monte Carlo standard errors.
+MCMC convergence checks, posterior summaries, and simulation-based calibration.
 
 .. currentmodule:: BayesianDLL.Evaluation
 
 .. autofunction:: summary
+
+.. autofunction:: check_diagnostics
+
+.. autofunction:: sbc
 
 .. autofunction:: gelman_rubin
 
@@ -14,3 +18,11 @@ Statistical diagnostics assessing MCMC convergence, chain mixing, effective samp
 .. autofunction:: mcse
 
 .. autofunction:: bfmi
+
+.. autoclass:: DiagnosticsResult
+   :members:
+   :show-inheritance:
+
+.. autoclass:: SBCResult
+   :members:
+   :show-inheritance:

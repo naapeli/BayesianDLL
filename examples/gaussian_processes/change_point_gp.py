@@ -81,7 +81,7 @@ with Model() as model:
 # Type-II MAP provides a starting point near a mode, and four chains of
 # NUTS then sample the joint posterior.
 
-model.find_MAP(lr=0.05, epochs=200, verbose=False)
+model.find_map(lr=0.05, epochs=200, verbose=False)
 start = time.perf_counter()
 trace = model.sample(200, 150, n_chains=4, init_scale=0.1, seed=0, progress_bar=False)
 elapsed = time.perf_counter() - start

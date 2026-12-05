@@ -11,10 +11,11 @@ from BayesianDLL import (
 )
 from BayesianDLL.Distributions import (
     Bernoulli, Beta, Binomial, Categorical, Dirichlet, DiscreteUniform, Exponential, Gamma, Geometric, HalfNormal,
-    InvGamma, Laplace, LogNormal, LogTransform, Mixture, MultivariateNormal, NegativeBinomial, Normal, Poisson, StudentT, Uniform,
+    InvGamma, Laplace, LogNormal, Mixture, MultivariateNormal, NegativeBinomial, Normal, Poisson, StudentT, Uniform,
     Cauchy, Wishart,
 )
-from BayesianDLL.Variational import BBVI, elbo
+from BayesianDLL.Distributions.Transforms import LogTransform
+from BayesianDLL.Variational import bbvi, elbo
 
 
 def _regression(n=8, noise=0.3, seed=0, extra=True):
@@ -162,14 +163,14 @@ def test_full_rank_group_recovers_the_correlated_block():
 
     torch.manual_seed(0)
     grouped = Guide(model, default_family="full_rank")
-    BBVI(model, grouped, n_samples=4, epochs=1000, lr=0.03, lrd=0.999, verbose=False)
+    bbvi(model, grouped, n_samples=4, epochs=1000, lr=0.03, lrd=0.999, verbose=False)
     fitted = grouped.moments()
     torch.testing.assert_close(fitted.mean(), mean, atol=0.05, rtol=0)
     torch.testing.assert_close(fitted.matrix, covariance, atol=0.2 * covariance.abs().max().item(), rtol=0)
 
     torch.manual_seed(0)
     mean_field = Guide(model, default_family="mean_field")
-    BBVI(model, mean_field, n_samples=4, epochs=1000, lr=0.03, lrd=0.999, verbose=False)
+    bbvi(model, mean_field, n_samples=4, epochs=1000, lr=0.03, lrd=0.999, verbose=False)
     diagonal = mean_field.moments().matrix.diagonal()
     # Mean-field matches the conditional variances 1 / precision_ii, far below the marginal ones.
     torch.testing.assert_close(diagonal, 1 / precision.diagonal(), rtol=0.25, atol=0)
@@ -456,7 +457,7 @@ def test_minibatch_bbvi_with_a_grouped_guide():
     model, _, _ = _regression(n=40, extra=True)
     with Guide(model, default_family="mean_field") as guide:
         Group(["a", "b"], family="full_rank")
-    history = BBVI(model, guide, n_samples=2, epochs=30, lr=0.02, batch_size=10, verbose=False)
+    history = bbvi(model, guide, n_samples=2, epochs=30, lr=0.02, batch_size=10, verbose=False)
     assert len(history) == 30 and all(math.isfinite(value) for value in history)
     assert model.data["x"].value.shape == (40,)
     assert torch.isfinite(guide.groups[0].scale_tril).all()
@@ -543,7 +544,7 @@ def test_structured_group_recovers_the_conditional_posterior():
     model, y = _hierarchical(J)
     torch.manual_seed(0)
     guide, group = _structured_guide(model, J, s=0.5, a=0.0, t=0.5)
-    BBVI(model, guide, n_samples=4, epochs=1500, lr=0.03, lrd=0.999, verbose=False)
+    bbvi(model, guide, n_samples=4, epochs=1500, lr=0.03, lrd=0.999, verbose=False)
     table = guide.variational_parameters()
     torch.testing.assert_close(table["theta_loc_a"].value.reshape(-1), torch.full((J,), 0.2), atol=0.06, rtol=0)
     torch.testing.assert_close(table["theta_t"].value.reshape(-1), torch.full((J,), 5 ** -0.5), atol=0.05, rtol=0)

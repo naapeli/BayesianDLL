@@ -22,7 +22,7 @@ against the reference class.
 informative prior for log-odds per standard deviation, and the coefficients
 are on comparable scales, which suits the diagonal mass matrix of NUTS.
 
-The logits come from ``MatMul`` and ``Add`` and go straight into
+The logits are formed directly with ``X @ W + b`` and go straight into
 ``Categorical(logits=...)``, which evaluates the log-softmax stably.
 
 The figure shows the data with the posterior mean class probabilities as a
@@ -36,8 +36,9 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Add, Concat, MatMul
+from BayesianDLL.Deterministic import Concat
 from BayesianDLL.Distributions import Categorical, Normal
+from BayesianDLL.Evaluation import check_diagnostics
 
 
 torch.manual_seed(2)
@@ -56,7 +57,7 @@ with Model() as model:
     b = RandomParameter("b", Normal(0.0, 2.0), shape=(n_classes - 1,))
 
     with plate("observations", n_observations):
-        free_logits = Add("free_logits", MatMul("XW", X, W), b)  # (N, K - 1)
+        free_logits = X @ W + b  # (N, K - 1)
         logits = Concat("logits", free_logits, torch.zeros(n_observations, 1, dtype=torch.float64), dim=-1)  # (N, K)
         ObservedParameter("y", Categorical(logits=logits), labels.double())
 
@@ -65,6 +66,7 @@ trace = model.sample(n_samples=500, warmup_length=500, n_chains=4, progress_bar=
 summary = trace.summary()
 print(summary)
 print(f"divergent transitions: {sum(trace.divergences)}, largest R-hat: {summary['r_hat'].max():.3f}")
+print(check_diagnostics(trace))
 
 # %%
 # Class probabilities and their uncertainty

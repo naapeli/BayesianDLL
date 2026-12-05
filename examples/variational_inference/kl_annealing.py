@@ -11,7 +11,7 @@ guide. The noise this injects into every layer swamps the signal, the
 likelihood gradient for the means stays weak and the network settles on a
 nearly constant function whose hidden units have reverted to the prior.
 
-``BBVI(..., kl_annealing=W)`` follows, at epoch :math:`t`, the gradient of
+``bbvi(..., kl_annealing=W)`` follows, at epoch :math:`t`, the gradient of
 
 .. math::
 
@@ -21,7 +21,7 @@ nearly constant function whose hidden units have reverted to the prior.
 a linear warm-up of the KL weight over ``W`` epochs (a callable
 ``epoch -> weight`` in :math:`(0, 1]` gives any other schedule). The
 likelihood shapes the guide first and the prior and entropy come in
-gradually. From epoch ``W`` on this is plain BBVI, and the recorded ELBO is
+gradually. From epoch ``W`` on this is plain bbvi, and the recorded ELBO is
 always the true one (:math:`w = 1`), also during the warm-up.
 
 Here a network with two hidden layers of 30 tanh units is fitted to the
@@ -40,9 +40,9 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Exp, Linear, Tanh
+from BayesianDLL.Deterministic import Exp, Tanh
 from BayesianDLL.Distributions import Normal
-from BayesianDLL.Variational import BBVI
+from BayesianDLL.Variational import bbvi
 
 widths = [1, 30, 30, 1]
 n_observations = 200
@@ -69,7 +69,7 @@ def build_model():
                                 initial_value=torch.randn(*w_shape, dtype=torch.float64) / math.sqrt(fan_in))
             b = RandomParameter(f"b{layer}", Normal(0.0, 1.0), **({} if last else {"shape": (fan_out,)}),
                                 initial_value=0.1 * torch.randn(*((1,) if last else (fan_out,)), dtype=torch.float64))
-            h = Linear(f"lin{layer}", h, coefficients=W, intercept=b)
+            h = h @ W + b
             if not last:
                 h = Tanh(f"h{layer}", h)
         log_sigma = RandomParameter("log_sigma", Normal(math.log(0.3), 0.5), initial_value=torch.tensor([math.log(0.3)], dtype=torch.float64))
@@ -98,7 +98,7 @@ for label, annealing in (("no annealing", None), (f"{warmup}-epoch warm-up", war
     torch.manual_seed(2)
     guide = Guide(model, default_family="mean_field", init_scale=0.05)
     start = time.perf_counter()
-    history = BBVI(model, guide, n_samples=2, epochs=epochs, lr=0.02, lrd=0.9995, callback_frequency=10, verbose=False, kl_annealing=annealing)
+    history = bbvi(model, guide, n_samples=2, epochs=epochs, lr=0.02, lrd=0.9995, callback_frequency=10, verbose=False, kl_annealing=annealing)
     elapsed = time.perf_counter() - start
     draws = {k: v.flatten(0, 1) for k, v in guide.sample(200).items()}
     outputs = []

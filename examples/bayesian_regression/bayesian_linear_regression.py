@@ -10,7 +10,7 @@ The covariate is centred before it enters the model: the line is written as
 centre of the data. With an uncentred covariate the intercept and slope are
 strongly correlated a posteriori, which forces NUTS into small steps; after
 centring they are nearly independent. The intercept at ``x = 0`` is recovered
-with the deterministic block ``Affine`` and appears in the trace as ``a``.
+directly as the deterministic expression ``alpha - x_center * beta``.
 
 The figures show the model graph, the marginal posteriors with their traces,
 and the fitted line with bands for the mean and for new observations, drawn
@@ -22,9 +22,8 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Affine, Linear
 from BayesianDLL.Distributions import HalfNormal, Normal
-from BayesianDLL.Evaluation import Graphics, summary
+from BayesianDLL.Evaluation import Graphics, check_diagnostics, summary
 
 
 torch.manual_seed(7)
@@ -43,16 +42,16 @@ x_center = x_train.mean()
 # %%
 # The model
 # ---------
-# ``Linear`` builds the mean ``alpha + beta * x_centred``; the priors are
-# weakly informative on the scale of the data.
+# Operator overloading builds the mean ``x_centred * beta + alpha``; the priors
+# are weakly informative on the scale of the data.
 with Model() as model:
     x_centred = Data("x_centred", x_train - x_center)
     alpha = RandomParameter("alpha", Normal(0.0, 5.0))
     beta = RandomParameter("beta", Normal(0.0, 5.0))
     sigma = RandomParameter("sigma", HalfNormal(2.0))
 
-    mu = Linear("mu", x_centred, coefficients=beta, intercept=alpha)
-    Affine("a", beta, loc=alpha, scale=-x_center)  # intercept at x = 0
+    mu = x_centred * beta + alpha
+    a = alpha - x_center * beta  # intercept at x = 0
 
     with plate("observations", x_centred):
         ObservedParameter("y", Normal(mu, sigma), y_train)
@@ -60,9 +59,10 @@ with Model() as model:
 Graphics.plot_model(model)
 
 result = model.sample(1000, 500, n_chains=4, seed=1, delta=0.85, progress_bar=False)
-print(summary({name: result[name] for name in ("alpha", "beta", "sigma", "a")}).to_string())
+print(summary({"alpha": result["alpha"], "beta": result["beta"], "sigma": result["sigma"], "a": result[a.name]}).to_string())
 print(f"true values: a = {a_true}, b = {b_true}, sigma = {sigma_true}")
 print("divergent transitions:", sum(result.divergences))
+print(check_diagnostics(result))
 
 # %%
 # Predictions

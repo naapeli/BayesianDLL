@@ -38,7 +38,7 @@ import torch
 
 from .._active_model._active_model import get_active_model
 from .._parameters import RandomParameter, VariationalParameter
-from ..Distributions import IdentityTransform, LogTransform
+from ..Distributions.Transforms import IdentityTransform, LogTransform
 from ._moments import GuideMoments, mc_moments, transform_batch
 
 

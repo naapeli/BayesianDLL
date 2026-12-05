@@ -78,7 +78,7 @@ models = {"known": build(True), "shared": build(False)}
 results = {}
 for name, model in models.items():
     start = time.perf_counter()
-    results[name] = model.find_MAP(lr=0.05, epochs=200, verbose=False)
+    results[name] = model.find_map(lr=0.05, epochs=200, verbose=False)
     elapsed = time.perf_counter() - start
     message = (f"{name}: MAP in {elapsed:.1f} s, lengthscale {model.deterministic_params['lengthscale'].constrained_value.item():.2f}, "
                f"variance {model.deterministic_params['variance'].constrained_value.item():.2f}")

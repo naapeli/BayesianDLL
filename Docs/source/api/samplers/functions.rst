@@ -1,8 +1,7 @@
 Sampling and Predictive Functions
 =================================
 
-High-level functions for MCMC posterior sampling, Sequential Monte Carlo (SMC),
-and ancestral prior and posterior predictive simulation.
+Functions for MCMC sampling, Sequential Monte Carlo, and predictive simulation.
 
 .. currentmodule:: BayesianDLL.Samplers
 

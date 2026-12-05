@@ -247,3 +247,18 @@ class ContinuousOrdered(ContinuousSpace):
             return False
         increasing = bool(torch.all(state[..., 1:] > state[..., :-1]))
         return increasing and bool(self.base.contains(state))
+
+
+class ContinuousSumToZero(ContinuousSpace):
+    """Real vectors along the last dimension whose entries are finite and sum to zero."""
+
+    def contains(self, state) -> bool:
+        state = _as_tensor(state)
+        if state.ndim == 0 or state.shape[-1] < 2 or not bool(torch.all(torch.isfinite(state))):
+            return False
+        total = state.sum(dim=-1)
+        if state.is_floating_point():
+            tol = 1e3 * torch.finfo(state.dtype).eps * state.abs().sum(dim=-1).clamp(min=1.0)
+            return bool(torch.all(total.abs() <= tol))
+        return bool(torch.all(total == 0))
+

@@ -11,7 +11,7 @@ whose distribution has the ``VariationalParameter`` objects ``m`` and ``s``.
 ``log(s)``: the standard deviation stays positive and can change by large
 factors without overshooting.
 
-``BBVI`` maximises the evidence lower bound, which is the same as minimising
+``bbvi`` maximises the evidence lower bound, which is the same as minimising
 ``KL(q || p)``. This divergence penalises guide mass where the target has
 little density much more than target mass the guide misses, so a single
 Normal settles on **one** mode instead of spreading over both. Which mode it
@@ -30,8 +30,9 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Guide, Model, RandomParameter, VariationalParameter
-from BayesianDLL.Distributions import LogTransform, Mixture, Normal
-from BayesianDLL.Variational import BBVI
+from BayesianDLL.Distributions import Mixture, Normal
+from BayesianDLL.Distributions.Transforms import LogTransform
+from BayesianDLL.Variational import bbvi
 
 
 torch.manual_seed(0)
@@ -52,7 +53,7 @@ def normal_guide(initial_mean):
 fits = {}
 for start in (-3.0, 4.0):
     guide, m, s = normal_guide(start)
-    history = BBVI(model, guide, n_samples=8, epochs=1500, lr=0.02, lrd=0.999, callback_frequency=5, verbose=False)
+    history = bbvi(model, guide, n_samples=8, epochs=1500, lr=0.02, lrd=0.999, callback_frequency=5, verbose=False)
     final_elbo = sum(history[-40:]) / 40
     fits[start] = (m.value.item(), s.value.item(), history, final_elbo)
     print(f"start {start:+.0f}: m = {m.value.item():+.3f}, s = {s.value.item():.3f}, ELBO = -KL(q||p) = {final_elbo:.3f}")

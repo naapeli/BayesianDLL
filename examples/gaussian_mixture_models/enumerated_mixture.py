@@ -17,7 +17,7 @@ label vectors factorises into ``n`` sums of two terms. NUTS samples ``w``,
 library records the probability of each label and a draw of ``z``.
 
 The component parameters of each observation are picked out of the vectors
-``mu`` and ``sigma`` with ``Index`` blocks indexed by ``z``. The means are an
+``mu`` and ``sigma`` by indexing ``means[z]`` and ``stds[z]``. The means are an
 ``Ordered`` vector (``mu_0 < mu_1``), which removes the mirrored mode in which
 the two labels swap roles, so all chains describe the same labelling.
 """
@@ -28,9 +28,9 @@ import torch
 import matplotlib.pyplot as plt
 
 from BayesianDLL import Model, RandomParameter, ObservedParameter, plate
-from BayesianDLL.Deterministic import Exp, Index
+from BayesianDLL.Deterministic import Exp
 from BayesianDLL.Distributions import Bernoulli, Beta, Normal, Ordered
-from BayesianDLL.Evaluation import summary
+from BayesianDLL.Evaluation import check_diagnostics, summary
 
 
 # %%
@@ -60,7 +60,7 @@ with Model() as model:
 
     with plate("data", n):
         z = RandomParameter("z", Bernoulli(weight), shape=(), marginalize=True)
-        ObservedParameter("y", Normal(Index("mean", means, z), Index("std", stds, z)), data)
+        ObservedParameter("y", Normal(means[z], stds[z]), data)
 
 
 # %%
@@ -68,10 +68,11 @@ with Model() as model:
 # --------
 # The chains start next to the posterior mode of the continuous parameters.
 
-model.find_MAP(lr=5e-2, epochs=300, verbose=False)
+model.find_map(lr=5e-2, epochs=300, verbose=False)
 result = model.sample(400, 300, n_chains=4, init_scale=0.1, seed=0, progress_bar=False)
 print(summary({name: result[name] for name in ("weight", "means", "stds")}))
 print("Divergences per chain:", result.divergences)
+print(check_diagnostics(result))
 
 # P(z_i = 1 | data): the label probabilities averaged over the posterior draws.
 responsibility = result.enumerated_probs["z"][..., 1].mean(dim=(0, 1))

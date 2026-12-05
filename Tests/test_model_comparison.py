@@ -1,4 +1,4 @@
-"""Pointwise log-likelihood, PSIS-LOO, WAIC, model comparison, PPC statistics and ArviZ export."""
+"""Pointwise log-likelihood, PSIS-LOO, WAIC, model comparison, and PPC statistics."""
 
 import math
 import warnings
@@ -11,7 +11,7 @@ from scipy.special import logsumexp
 from BayesianDLL import DeterministicParameter, Model, ObservedParameter, RandomParameter, plate
 from BayesianDLL.Distributions import Bernoulli, Beta, HalfCauchy, Normal
 from BayesianDLL.Evaluation import (
-    Graphics, compare, effective_sample_size, loo, ppc_pvalue, psis, to_arviz, waic,
+    Graphics, compare, effective_sample_size, loo, ppc_pvalue, psis, waic,
 )
 from BayesianDLL.Evaluation._information_criteria import psis_tail_length, relative_efficiency, stacking_weights
 from BayesianDLL.Samplers import PredicativeResult
@@ -249,26 +249,6 @@ def test_compare_prefers_the_quadratic_model(regression_results):
     assert table.index[0] == "quadratic"
     assert table.loc["quadratic", "weight"] > 0.9
     assert table.loc["linear", "elpd_diff"] < -2 * table.loc["linear", "dse"]
-
-
-def test_to_arviz_supports_summary_and_loo(regression_results):
-    x, y, linear, _ = regression_results
-    predictive = PredicativeResult({"y": torch.randn(5, 4, 30, dtype=torch.float64)})
-    tree = to_arviz(linear, predictive=predictive, observed=y)
-    assert set(tree.children) >= {"posterior", "sample_stats", "log_likelihood", "posterior_predictive", "observed_data"}
-    assert {"energy", "diverging", "tree_depth", "step_size", "acceptance_rate", "lp"} <= set(tree["sample_stats"].data_vars)
-    assert tree["posterior_predictive"]["y"].shape == (1, 20, 30)
-    assert "mu" in tree["posterior"].data_vars
-    summary = az.summary(tree, var_names=["a", "b", "sigma"])
-    assert len(summary) == 3
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        expected = az.loo(tree, reff=1.0, pointwise=True)
-        result = loo(linear, reff=1.0, pointwise=True)
-    # 900 draws: 3 * sqrt(900) = 90 is an integer, so arviz (which floors it)
-    # and loo (which ceils it) smooth the same tail length and agree exactly.
-    assert result.elpd == pytest.approx(float(expected.elpd), abs=1e-2)
-    np.testing.assert_allclose(result.pareto_k.numpy(), expected.pareto_k.values, rtol=0, atol=1e-6)
 
 
 def _mixture_model(n, data, shared_assignment=False):

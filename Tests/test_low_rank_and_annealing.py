@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from BayesianDLL import Group, Guide
-from BayesianDLL.Variational import BBVI, elbo
+from BayesianDLL.Variational import bbvi, elbo
 from BayesianDLL.Variational import _ELBO
 
 from test_guide_groups import _regression
@@ -100,7 +100,7 @@ def test_low_rank_recovers_a_correlated_gaussian_posterior():
     mean = covariance @ design.T @ y / 0.09
     torch.manual_seed(0)
     guide = Guide(model, default_family="low_rank", rank=1)
-    BBVI(model, guide, n_samples=4, epochs=1500, lr=0.03, lrd=0.999, verbose=False)
+    bbvi(model, guide, n_samples=4, epochs=1500, lr=0.03, lrd=0.999, verbose=False)
     moments = guide.moments()
     torch.testing.assert_close(moments.mean(), mean, atol=0.05, rtol=0)
     torch.testing.assert_close(moments.matrix, covariance, atol=0.2 * covariance.abs().max().item(), rtol=0)
@@ -124,7 +124,7 @@ def test_low_rank_group_options_and_validation():
 def test_low_rank_minibatch_bbvi():
     model, _, _ = _regression(n=40)
     guide = Guide(model, default_family="low_rank", rank=2)
-    history = BBVI(model, guide, n_samples=2, epochs=30, lr=0.02, batch_size=10, verbose=False)
+    history = bbvi(model, guide, n_samples=2, epochs=30, lr=0.02, batch_size=10, verbose=False)
     assert len(history) == 30 and all(math.isfinite(v) for v in history)
 
 
@@ -133,7 +133,7 @@ def test_low_rank_minibatch_bbvi():
 def _fit(model, annealing, epochs=40, **kwargs):
     torch.manual_seed(2)
     guide = Guide(model, default_family="mean_field")
-    history = BBVI(model, guide, n_samples=2, epochs=epochs, lr=0.02, verbose=False, kl_annealing=annealing, **kwargs)
+    history = bbvi(model, guide, n_samples=2, epochs=epochs, lr=0.02, verbose=False, kl_annealing=annealing, **kwargs)
     return history, guide.moments().mean()
 
 
@@ -200,5 +200,5 @@ def test_annealing_with_low_rank_guide():
     model, _, _ = _regression()
     torch.manual_seed(0)
     guide = Guide(model, default_family="low_rank", rank=2)
-    history = BBVI(model, guide, n_samples=2, epochs=30, lr=0.02, verbose=False, kl_annealing=15)
+    history = bbvi(model, guide, n_samples=2, epochs=30, lr=0.02, verbose=False, kl_annealing=15)
     assert all(math.isfinite(v) for v in history)

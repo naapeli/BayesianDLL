@@ -64,7 +64,7 @@ model, f = build(ToeplitzGP, t, y)
 # -------------------------------------------
 
 start = time.perf_counter()
-map_result = model.find_MAP(lr=0.1, epochs=35, verbose=False)
+map_result = model.find_map(lr=0.1, epochs=35, verbose=False)
 elapsed = time.perf_counter() - start
 fitted = {name: model.deterministic_params[name].constrained_value.reshape(1, 1, -1)
           for name in ("lengthscale", "variance", "noise")}

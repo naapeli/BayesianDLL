@@ -1,7 +1,7 @@
 Discrete Distributions
 ======================
 
-Discrete probability distributions for count and categorical random variables.
+Discrete distributions for binary, count, categorical, and ordinal variables.
 
 .. currentmodule:: BayesianDLL.Distributions
 
@@ -46,5 +46,9 @@ Discrete probability distributions for count and categorical random variables.
    :show-inheritance:
 
 .. autoclass:: OrderedLogistic
+   :members:
+   :show-inheritance:
+
+.. autoclass:: OrderedProbit
    :members:
    :show-inheritance:

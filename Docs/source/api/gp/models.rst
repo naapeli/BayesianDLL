@@ -1,8 +1,8 @@
 Gaussian Process Models
 =======================
 
-Gaussian process prior and likelihood specifications for exact inference, latent GPs,
-sparse inducing-point and Hilbert-space approximations, and structured Kronecker/Toeplitz grids.
+Exact, latent, and structured Gaussian process models. ``ExactGP`` also supports
+inducing-point approximations, input warping, and derivative observations.
 
 .. currentmodule:: BayesianDLL.GP
 

@@ -14,8 +14,8 @@ be correlated:
 
 The correlation matrix ``R`` gets an LKJ prior on its Cholesky factor,
 ``L_R ~ LKJCholesky(2, 2)``, which mildly favours weak correlations, and the
-group scales ``tau`` get ``HalfNormal(1.5)`` priors. The
-``Multiply`` block combines them into the Cholesky factor
+group scales ``tau`` get ``HalfNormal(1.5)`` priors. Elementwise
+multiplication ``tau * L_corr`` combines them into the Cholesky factor
 ``L = diag(tau) L_R`` of ``Sigma``, which ``MultivariateNormal`` takes as
 ``scale_tril`` without ever forming or factorising ``Sigma``.
 
@@ -30,8 +30,9 @@ few dozen leapfrog steps per iteration, has no divergences, and gives
 R-hat below 1.01. The covariate is standardised (mean 0, sd 1), so
 intercepts and slopes are nearly independent within a group.
 
-``Index`` picks every observation's ``(alpha, beta)`` row, and ``Multiply``
-and ``Sum`` form ``alpha + beta x`` with the design rows ``(1, x)``.
+Indexing ``effects[group_data]`` picks every observation's ``(alpha, beta)``
+row, and ``Sum`` over ``effects_obs * design`` forms ``alpha + beta x`` with
+the design rows ``(1, x)``.
 
 The figures show the posterior of the correlation ``rho``, the estimated
 group effects against the true ones with the population ellipse, and every
@@ -42,8 +43,9 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Index, Multiply, Sum
+from BayesianDLL.Deterministic import Sum
 from BayesianDLL.Distributions import HalfNormal, LKJCholesky, MultivariateNormal, Normal
+from BayesianDLL.Evaluation import check_diagnostics
 
 
 torch.manual_seed(11)
@@ -67,13 +69,13 @@ with Model() as model:
     mu = RandomParameter("mu", Normal(0.0, 2.0), shape=(2,))
     tau = RandomParameter("tau", HalfNormal(1.5), shape=(2, 1))
     L_corr = RandomParameter("L_corr", LKJCholesky(2, 2.0))
-    L = Multiply("L", tau, L_corr)
+    L = tau * L_corr
     effects = RandomParameter("effects", MultivariateNormal(mu, scale_tril=L), shape=(n_groups, 2))  # (alpha_j, beta_j)
     sigma_y = RandomParameter("sigma_y", HalfNormal(1.0))
 
     with plate("observations", len(x)):
-        effects_obs = Index("effects_obs", effects, group_data, dim=0)  # (N, 2)
-        mean = Sum("mean", Multiply("terms", effects_obs, design), dim=-1)  # alpha + beta x
+        effects_obs = effects[group_data]  # (N, 2)
+        mean = Sum("mean", effects_obs * design, dim=-1)  # alpha + beta x
         ObservedParameter("y", Normal(mean, sigma_y), y)
 
 trace = model.sample(n_samples=500, warmup_length=300, n_chains=4, progress_bar=False, seed=0, delta=0.9,
@@ -82,6 +84,7 @@ summary = trace.summary()
 print(summary.loc[[name for name in summary.index if not name.startswith("effects")]])
 print(f"divergent transitions: {sum(trace.divergences)}, largest R-hat: {summary['r_hat'].max():.3f}, "
       f"smallest bulk ESS: {summary['ess_bulk'].min():.0f}")
+print(check_diagnostics(trace))
 
 # The correlation is R[1, 0] = (L_R L_R^T)[1, 0] = L_R[1, 0], since L_R[0, 0] = 1.
 rho = trace["L_corr"][..., 1, 0].flatten()

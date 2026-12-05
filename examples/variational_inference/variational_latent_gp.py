@@ -34,9 +34,10 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, VariationalParameter, plate
-from BayesianDLL.Distributions import LogTransform, Normal
+from BayesianDLL.Distributions import Normal
+from BayesianDLL.Distributions.Transforms import LogTransform
 from BayesianDLL.GP import RBF, LatentGP
-from BayesianDLL.Variational import BBVI
+from BayesianDLL.Variational import bbvi
 
 
 torch.manual_seed(0)
@@ -61,11 +62,11 @@ with Guide(model) as guide:
 # Fitting both guides
 # -------------------
 
-history_mean_field = BBVI(model, guide, n_samples=4, epochs=2000, lr=0.02, lrd=0.999, callback_frequency=10, verbose=False)
+history_mean_field = bbvi(model, guide, n_samples=4, epochs=2000, lr=0.02, lrd=0.999, callback_frequency=10, verbose=False)
 mean_field = guide.sample(1000)
 
 full_rank_guide = Guide(model, default_family="full_rank")
-history_full_rank = BBVI(model, full_rank_guide, n_samples=4, epochs=2000, lr=0.02, lrd=0.999, callback_frequency=10, verbose=False)
+history_full_rank = bbvi(model, full_rank_guide, n_samples=4, epochs=2000, lr=0.02, lrd=0.999, callback_frequency=10, verbose=False)
 full_rank = full_rank_guide.sample(1000)
 
 for label, history in (("mean-field", history_mean_field), ("full-rank", history_full_rank)):

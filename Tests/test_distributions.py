@@ -12,10 +12,13 @@ import torch.distributions as td
 
 from BayesianDLL import DeterministicParameter, Model, ObservedParameter, RandomParameter
 from BayesianDLL.Distributions import (
-    Bernoulli, Beta, Binomial, Categorical, Cauchy, CorrCholeskyTransform, Dirichlet, DiscreteUniform, Exponential,
-    Gamma, Geometric, HalfCauchy, HalfNormal, InvGamma, Laplace, LKJCholesky, LogNormal, LogTransform, Mixture,
-    Multinomial, MultivariateNormal, NegativeBinomial, Normal, Poisson, StickBreakingTransform, StudentT,
-    TransformedDistribution, Truncated, Uniform, ZeroInflated, Wishart, InverseWishart, PositiveDefiniteTransform,
+    Bernoulli, Beta, Binomial, Categorical, Cauchy, Dirichlet, DiscreteUniform, Exponential,
+    Gamma, Geometric, HalfCauchy, HalfNormal, InvGamma, Laplace, LKJCholesky, LogNormal, Mixture,
+    Multinomial, MultivariateNormal, NegativeBinomial, Normal, Poisson, StudentT,
+    TransformedDistribution, Truncated, Uniform, ZeroInflated, Wishart, InverseWishart,
+)
+from BayesianDLL.Distributions.Transforms import (
+    CorrCholeskyTransform, LogTransform, PositiveDefiniteTransform, StickBreakingTransform,
 )
 
 

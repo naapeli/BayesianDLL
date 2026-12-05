@@ -6,7 +6,7 @@ from .. import Model
 
 
 class MAPResult(Mapping):
-    """The result of :func:`find_MAP`: a read-only mapping from parameter names to their values at the mode.
+    """The result of :func:`find_map`: a read-only mapping from parameter names to their values at the mode.
 
     ``result["sigma"]``, ``result.keys()``, ``result.items()``, ``len(result)``
     and iteration all refer to the parameters, like a dictionary.
@@ -18,7 +18,7 @@ class MAPResult(Mapping):
     history : list[float]
         The log joint density recorded every ``callback_frequency`` epochs.
     log_prob : float
-        The log joint density at the returned values (the objective of :func:`find_MAP`).
+        The log joint density at the returned values (the objective of :func:`find_map`).
     """
 
     def __init__(self, mode: dict[str, torch.Tensor], history: list[float], log_prob: float):
@@ -50,7 +50,7 @@ class MAPResult(Mapping):
         return f"MAPResult(log_prob={self.log_prob:.3f}, params={{{params_str}}})"
 
 
-def find_MAP(model: Model, lr=1e-2, epochs=100, betas=(0.9, 0.999), callback_frequency=1, verbose=True):
+def find_map(model: Model, lr=1e-2, epochs=100, betas=(0.9, 0.999), callback_frequency=1, verbose=True):
     """Maximise the model's log joint density with Adam, in place.
 
     Every latent takes ``epochs`` Adam ascent steps (learning rate ``lr``,

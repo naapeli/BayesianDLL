@@ -1,7 +1,7 @@
 Sampler Step Methods
 ====================
 
-Markov chain Monte Carlo transition operators and Gibbs block partitioning.
+MCMC transition kernels and block definitions for Gibbs-style updates.
 
 .. currentmodule:: BayesianDLL.Samplers
 
@@ -14,6 +14,10 @@ Markov chain Monte Carlo transition operators and Gibbs block partitioning.
    :show-inheritance:
 
 .. autoclass:: Slice
+   :members:
+   :show-inheritance:
+
+.. autoclass:: EllipticalSlice
    :members:
    :show-inheritance:
 

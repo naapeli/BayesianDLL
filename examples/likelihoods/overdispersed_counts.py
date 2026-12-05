@@ -30,8 +30,8 @@ import matplotlib.pyplot as plt
 import torch
 
 from BayesianDLL import Model, ObservedParameter, RandomParameter, plate
-from BayesianDLL.Deterministic import Add, Divide
 from BayesianDLL.Distributions import Beta, BetaBinomial, Binomial, Dirichlet, DirichletMultinomial, Gamma, Multinomial
+from BayesianDLL.Evaluation import check_diagnostics, summary as summarize
 
 torch.manual_seed(2)
 
@@ -40,10 +40,10 @@ def fit(model, label, n=250, warmup=200):
     start = time.perf_counter()
     result = model.sample(n, warmup, n_chains=4, seed=1, progress_bar=False, chain_method="vectorized")
     elapsed = time.perf_counter() - start
-    summary = result.summary(include_deterministic=True)
+    table = result.summary()
     print(f"\n{label}")
-    print(summary.to_string())
-    print(f"sampling: {elapsed:.1f} s, divergences: {sum(result.divergences)}, max R-hat: {summary['r_hat'].max():.3f}")
+    print(table.to_string())
+    print(f"sampling: {elapsed:.1f} s, {check_diagnostics(result)}")
     return result
 
 
@@ -72,8 +72,8 @@ print(f"germinated per plot: mean {y_bb.mean():.2f}, sd {y_bb.std():.2f}; "
 with Model() as beta_binomial:
     alpha = RandomParameter("alpha", Gamma(2.0, 0.2))
     beta = RandomParameter("beta", Gamma(2.0, 0.2))
-    total = Add("concentration", alpha, beta)
-    Divide("mean", alpha, total)
+    total = alpha + beta
+    mean = alpha / total
     with plate("plots", y_bb):
         ObservedParameter("y", BetaBinomial(n_seeds, alpha, beta), y_bb)
 
@@ -83,6 +83,7 @@ with Model() as binomial:
         ObservedParameter("y", Binomial(n_seeds, p), y_bb)
 
 fit_bb = fit(beta_binomial, "beta-binomial model")
+print(summarize({"concentration": fit_bb[total.name], "mean": fit_bb[mean.name]}).to_string())
 fit_bin = fit(binomial, "binomial model")
 print("true values: mean = 0.4, concentration = 10")
 

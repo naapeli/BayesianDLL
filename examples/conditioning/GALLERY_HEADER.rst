@@ -1,5 +1,5 @@
 Conditioning
 ============
 
-Reusing one model for new data, what-if questions and sensitivity analyses by
-fixing some of its nodes with ``condition``.
+Fixing model nodes with ``condition`` to reuse a model for new data, what-if
+scenarios, and sensitivity checks.

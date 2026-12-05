@@ -109,7 +109,7 @@ forecasts, models = {}, {}
 for name, build in builders.items():
     model, forecaster = build()
     models[name] = (model, forecaster)
-    mode = model.find_MAP(lr=0.1, epochs=300, verbose=False).mode()
+    mode = model.find_map(lr=0.1, epochs=300, verbose=False).mode()
     kwargs = {"future_exog": x_future} if name == "SARIMAX" else {}
     forecasts[name] = forecaster(mode).forecast(y, horizon, n_samples=500, **kwargs).reshape(-1, horizon)  # (500, horizon)
     print(f"{name:<13} MAP: " + ", ".join(f"{key} = {[round(v, 2) for v in value.flatten().tolist()]}" for key, value in mode.items() if not key.endswith("pacf")))

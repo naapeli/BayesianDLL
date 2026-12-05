@@ -1,6 +1,6 @@
 """Device and dtype cleanliness of the library.
 
-The same scenarios (vectorized NUTS, Gibbs, slice, SMC, BBVI, Laplace,
+The same scenarios (vectorized NUTS, Gibbs, slice, SMC, bbvi, Laplace,
 predictive, GP, enumeration, LOO) run
 
 * on ``torch.device("cuda")`` when a GPU is available (on AMD GPUs with the
@@ -21,13 +21,13 @@ import pytest
 import torch
 
 from BayesianDLL import (
-    Data, Model, ObservedParameter, RandomParameter, laplace_approximation, plate, sample, sample_smc,
+    Data, Model, ObservedParameter, RandomParameter, laplace, plate, sample, sample_smc,
 )
 from BayesianDLL.Deterministic import Affine, Index
 from BayesianDLL.Distributions import Bernoulli, HalfCauchy, HalfNormal, Normal, Uniform
 from BayesianDLL.Evaluation import loo
 from BayesianDLL.GP import ExactGP, RBF
-from BayesianDLL.Variational import BBVI
+from BayesianDLL.Variational import bbvi
 from BayesianDLL import Guide
 
 
@@ -135,13 +135,13 @@ def scenario_smc(device, dtype):
 def scenario_bbvi(device, dtype):
     model = regression_model().to(device, dtype)
     guide = Guide(model, default_family="mean_field")
-    BBVI(model, guide, n_samples=2, epochs=20, lr=0.03, verbose=False)
+    bbvi(model, guide, n_samples=2, epochs=20, lr=0.03, verbose=False)
     return [guide.sample(20)["b"]]
 
 
 def scenario_laplace(device, dtype):
     model = regression_model().to(device, dtype)
-    approximation = laplace_approximation(model, map_epochs=30, lr=0.05)
+    approximation = laplace(model, epochs=30, lr=0.05)
     return [approximation.sample(20)["b"]]
 
 

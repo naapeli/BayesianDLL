@@ -1,30 +1,19 @@
 """
-Learning Where to Put Inducing Points
-=====================================
+Learning Inducing Point Locations
+=================================
 
-A sparse GP is only as good as its inducing inputs ``Z``: the function is
-summarised by its values at ``Z``, so regions without inducing inputs are
-poorly represented. Choosing ``Z`` by hand is easy in one dimension and
-hopeless in many, so here ``Z`` is a model parameter and is *learned*.
+A sparse GP summarises the function through its values at inducing inputs ``Z``,
+so regions without inducing points are poorly represented. Here ``Z`` is treated
+as a model parameter and optimised jointly with the kernel hyperparameters.
 
-The data mix a slow oscillation with a sharp bump near ``x = 7``. Eight
-inducing inputs start badly placed, bunched in ``[0, 1.5]``. We compare
+The data combine a slow wave with a sharp bump near ``x = 7``. Eight inducing
+inputs start clustered in ``[0, 1.5]``, and we compare:
 
-* **fixed Z**: the kernel hyperparameters are fitted, ``Z`` stays put;
-* **learned Z**: ``Z`` (a ``RandomParameter`` of shape ``(8, 1)`` with a
-  broad Normal prior around the start) is fitted jointly with the
-  hyperparameters by a MAP estimate: the VFE bound plus the log priors is
-  maximised.
-
-The gradient of the bound with respect to ``Z`` is hand-derived: the
-kernel's ``input_vjp`` contracts ``∂K_mn/∂Z`` and ``∂K_mm/∂Z`` with the
-bound's cotangents without forming any ``m x n x m`` tensor.
-
-Use ``method="vfe"`` for learnable inducing inputs. VFE is a lower bound on
-the exact log marginal likelihood, so moving ``Z`` can only make the
-approximation tighter; DTC and FITC are not bounds, and optimising ``Z``
-under them can overfit (e.g. FITC collapsing inducing points and
-underestimating the noise).
+* **fixed Z**: only the kernel hyperparameters are fitted;
+* **learned Z**: ``Z`` (a ``RandomParameter`` with a broad Normal prior) is
+  fitted jointly with the hyperparameters via ``find_map`` using ``method="vfe"``
+  (the VFE lower bound guarantees moving ``Z`` tightens the approximation
+  without overfitting).
 """
 
 import time
@@ -72,18 +61,18 @@ def build(inducing):
 # %%
 # Fitting
 # -------
-# Both models are optimised with Adam (``find_MAP``) in chunks of 25 steps,
+# Both models are optimised with Adam (``find_map``) in chunks of 25 steps,
 # recording the VFE bound and the inducing inputs after every chunk.
 
 start = time.perf_counter()
 fixed_model, fixed_f = build(z_start)
-fixed_model.find_MAP(lr=0.05, epochs=400, verbose=False)
+fixed_model.find_map(lr=0.05, epochs=400, verbose=False)
 fixed_bound = fixed_f.log_pdf(y).item()
 
 learned_model, learned_f = build(None)
 steps, bounds, paths = [0], [learned_f.log_pdf(y).item()], [z_start.reshape(-1).clone()]
 for chunk in range(16):
-    learned_model.find_MAP(lr=0.05, epochs=25, verbose=False)
+    learned_model.find_map(lr=0.05, epochs=25, verbose=False)
     steps.append(25 * (chunk + 1))
     bounds.append(learned_f.log_pdf(y).item())
     paths.append(learned_model.params["z"].constrained_value.reshape(-1).clone())
@@ -115,6 +104,7 @@ for ax, model, f, z, title in [
     model.data["inputs"].set_value(grid)
     draws = model.predict(samples_per_step=300)["f"].squeeze(0)
     lower, median, upper = torch.quantile(draws, torch.tensor([0.05, 0.5, 0.95], dtype=draws.dtype), dim=0)
+    ax.axvspan(6.3, 7.7, color="0.9", zorder=0, label="bump")
     ax.scatter(x, y, s=4, color="0.65", label="observations")
     ax.fill_between(grid, lower, upper, color="tab:blue", alpha=0.3, label="90% band of f")
     ax.plot(grid, median, color="tab:blue", label="median of f")
@@ -123,7 +113,7 @@ for ax, model, f, z, title in [
     ax.set(xlabel="x", title=title)
 axes[0].set_ylabel("y")
 handles, labels = axes[0].get_legend_handles_labels()
-fig.legend(handles, labels, loc="outside lower center", ncol=5, fontsize="small")
+fig.legend(handles, labels, loc="outside lower center", ncol=6, fontsize="small")
 plt.show()
 
 # %%

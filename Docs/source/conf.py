@@ -54,3 +54,27 @@ sphinx_gallery_conf = {
     # Number of examples run at the same time (set GALLERY_JOBS; 1 runs them one by one)
     "parallel": int(os.environ.get("GALLERY_JOBS", "1")),
 }
+
+# Re-exported top-level functions: resolve links like ``BayesianDLL.laplace``
+# directly to their canonical documentation page under their subpackage.
+_TOP_LEVEL_ALIASES = {
+    "BayesianDLL.sample": "BayesianDLL.Samplers.sample",
+    "BayesianDLL.sample_smc": "BayesianDLL.Samplers.sample_smc",
+    "BayesianDLL.prior_predicative": "BayesianDLL.Samplers.prior_predicative",
+    "BayesianDLL.posterior_predicative": "BayesianDLL.Samplers.posterior_predicative",
+    "BayesianDLL.find_map": "BayesianDLL.Variational.find_map",
+    "BayesianDLL.laplace": "BayesianDLL.Variational.laplace",
+    "BayesianDLL.bbvi": "BayesianDLL.Variational.bbvi",
+    "BayesianDLL.elbo": "BayesianDLL.Variational.elbo",
+}
+
+
+def _register_top_level_aliases(app, env):
+    objects = env.domains["py"].objects
+    for alias, target in _TOP_LEVEL_ALIASES.items():
+        if alias not in objects and target in objects:
+            objects[alias] = objects[target]._replace(aliased=True)
+
+
+def setup(app):
+    app.connect("env-updated", _register_top_level_aliases)
