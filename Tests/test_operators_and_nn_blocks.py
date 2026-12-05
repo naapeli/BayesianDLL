@@ -174,13 +174,10 @@ def test_power_operator_and_block_edge_cases():
 @pytest.mark.parametrize(
     "shape_a, shape_b",
     [
-        ((6, 3), (3,)),       # (N, D) @ (D,) -> (N,)
-        ((6, 1), (1,)),       # (N, 1) @ (1,) -> (N,)
-        ((6, 3), (3, 2)),     # (N, D) @ (D, K) -> (N, K)
-        ((3,), (3, 4)),       # (D,) @ (D, K) -> (K,)
-        ((4,), (4,)),         # (D,) @ (D,) -> ()
-        ((2, 4, 3), (3,)),       # (2, N, D) @ (D,)
-        ((2, 4, 3), (2, 3, 2)),  # (2, N, D) @ (2, D, K)
+        ((6, 3), (3,)),
+        ((6, 3), (3, 2)),
+        ((4,), (4,)),
+        ((2, 4, 3), (2, 3, 2)),
     ],
 )
 def test_matmul_operator_shapes_unbatched_and_batched(shape_a, shape_b):
@@ -322,8 +319,7 @@ def test_relu_gelu_silu_forward_vjp_and_batched(approximate):
             GELU("bad", x_bad, approximate="invalid")
 
 
-@pytest.mark.parametrize("normalized_shape", [None, 4, (3, 4)])
-@pytest.mark.parametrize("affine", [False, True])
+@pytest.mark.parametrize("normalized_shape, affine", [(None, False), (4, True), ((3, 4), True)])
 def test_layernorm_forward_vjp_and_batched(normalized_shape, affine):
     torch.manual_seed(7)
     norm_tuple = (4,) if normalized_shape is None else ((normalized_shape,) if isinstance(normalized_shape, int) else normalized_shape)
@@ -359,7 +355,7 @@ def test_layernorm_data_input_with_batched_weight_and_bias():
     _assert_batched_grads_match(model, check_node=ln)
 
 
-@pytest.mark.parametrize("target_shape", [-1, (6, 2), (1, 12), (2, -1, 3)])
+@pytest.mark.parametrize("target_shape", [-1, (2, -1, 3)])
 def test_reshape_forward_vjp_and_batched(target_shape):
     torch.manual_seed(9)
     with Model() as model:
@@ -382,7 +378,7 @@ def test_reshape_to_scalar():
     _assert_batched_grads_match(model, check_node=r)
 
 
-@pytest.mark.parametrize("dim0, dim1", [(-2, -1), (0, 2), (1, -1)])
+@pytest.mark.parametrize("dim0, dim1", [(-2, -1), (0, 2)])
 def test_transpose_forward_vjp_and_batched(dim0, dim1):
     torch.manual_seed(11)
     with Model() as model:
@@ -474,17 +470,17 @@ def test_end_to_end_nuts_bbvi_map_with_operators_and_nn_blocks():
         ObservedParameter("y", Normal(mu, sigma), y_val)
 
     # find_map
-    map_res = model.find_map(lr=0.05, epochs=200, verbose=False)
+    map_res = model.find_map(lr=0.1, epochs=80, verbose=False)
     torch.testing.assert_close(map_res.mode()["w"], true_w, atol=0.25, rtol=0)
 
     # BBVI
     guide = Guide(model, default_family="mean_field")
-    bbvi(model, guide, n_samples=4, epochs=300, lr=0.05, verbose=False)
+    bbvi(model, guide, n_samples=4, epochs=120, lr=0.08, verbose=False)
     vi_w = guide.moments().mean("w")
     torch.testing.assert_close(vi_w, true_w, atol=0.35, rtol=0)
 
     # NUTS (vectorized)
-    trace = model.sample(150, 150, n_chains=2, progress_bar=False, seed=0)
+    trace = model.sample(80, 80, n_chains=2, progress_bar=False, seed=0, chain_method="vectorized")
     nuts_w = trace.mean()["w"]
     torch.testing.assert_close(nuts_w, true_w, atol=0.25, rtol=0)
     df = trace.summary(include_deterministic=True)

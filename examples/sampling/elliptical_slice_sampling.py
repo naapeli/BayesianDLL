@@ -66,7 +66,7 @@ with Model() as poisson_model:
     ObservedParameter("counts", Poisson(rate), counts)
 
 ess_result = poisson_model.sample(
-    5000, 600, n_chains=4, seed=0, chain_method="parallel", progress_bar=False
+    1000, 200, n_chains=2, seed=0, chain_method="parallel", progress_bar=False
 )
 print("Poisson GRW samplers:", ess_result.sample_stats.samplers)
 n_evals = ess_result.sample_stats[0]["n_evals"].double()
@@ -107,7 +107,7 @@ with Model() as gp_model:
     ObservedParameter("y", Bernoulli(logits=f), y_bin)
 
 gp_result = gp_model.sample(
-    6500, 800, n_chains=4, sampler="elliptical_slice", seed=1, chain_method="parallel", progress_bar=False
+    1200, 250, n_chains=2, sampler="elliptical_slice", seed=1, chain_method="parallel", progress_bar=False
 )
 print("LatentGP samplers:", gp_result.sample_stats.samplers)
 print("LatentGP diagnostics:", check_diagnostics(gp_result))

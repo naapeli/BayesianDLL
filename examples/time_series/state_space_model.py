@@ -49,7 +49,7 @@ dtype = torch.float64
 # The states are simulated step by step so that the true level is available
 # for comparison. The series starts at level 0 with slope 0.1; a gap of twelve
 # steps and a few isolated values are removed.
-T_obs = 80
+T_obs = 60
 sd_true = dict(slope=0.04, obs=0.6)
 transition = torch.tensor([[1.0, 1.0], [0.0, 1.0]], dtype=dtype)
 design = torch.tensor([[1.0, 0.0]], dtype=dtype)
@@ -64,8 +64,8 @@ for _ in range(T_obs):
 level_true, y = torch.stack(levels), torch.stack(y)
 
 missing = torch.zeros(T_obs, dtype=torch.bool)
-missing[40:52] = True
-missing[torch.randperm(T_obs)[:6]] = True
+missing[28:40] = True
+missing[torch.randperm(T_obs)[:5]] = True
 y_obs = torch.where(missing, torch.full_like(y, float("nan")), y)
 observed = ~missing
 print(f"{int(missing.sum())} of {T_obs} observations are missing")
@@ -87,14 +87,14 @@ with Model() as model:
         y_obs.unsqueeze(-1),
     )
 
-result = model.sample(150, 200, n_chains=4, seed=1, chain_method="vectorized", progress_bar=False)
+result = model.sample(80, 100, n_chains=2, max_depth=6, seed=1, chain_method="vectorized", progress_bar=False)
 print(summary({"slope_sd": result["slope_sd"], "obs_sd": result["obs_sd"]}).to_string())
 print(f"true values: slope sd {sd_true['slope']}, observation sd {sd_true['obs']}")
 
 # %%
 # Filtered level and forecast
 # ---------------------------
-# The filter is run for 200 posterior draws at once by giving the system
+# The filter is run for 80 posterior draws at once by giving the system
 # matrices a leading batch dimension. The filtered level is
 # :math:`a_{t|t} = a_t + P_t Z^\top F_t^{-1} v_t` with the predicted state
 # :math:`a_t`, innovation :math:`v_t` and its variance :math:`F_t`, and the
@@ -104,7 +104,7 @@ print(f"true values: slope sd {sd_true['slope']}, observation sd {sd_true['obs']
 # observation arrives.
 slope_sd = result["slope_sd"].reshape(-1)
 obs_sd = result["obs_sd"].reshape(-1)
-keep = torch.linspace(0, len(obs_sd) - 1, 200).long()
+keep = torch.linspace(0, len(obs_sd) - 1, 80).long()
 slope_sd, obs_sd = slope_sd[keep], obs_sd[keep]
 posterior = StateSpace(
     transition, design, (slope_sd ** 2).reshape(-1, 1, 1),
@@ -123,9 +123,9 @@ err = mean_level - level_true
 inside = ((level_true - mean_level).abs() < 1.645 * sd_level).double().mean()
 print(f"rmse of the filtered level at the observed times: {err[observed].pow(2).mean().sqrt():.3f} "
       f"(raw observations: {(y_obs - level_true)[observed].pow(2).mean().sqrt():.3f}); "
-      f"inside the gap: {err[40:52].pow(2).mean().sqrt():.3f}")
+      f"inside the gap: {err[28:40].pow(2).mean().sqrt():.3f}")
 print(f"filtered sd of the level: {sd_level[observed].mean():.2f} where observed, "
-      f"{sd_level[40:52].max():.2f} at most inside the gap; true level inside the 90% band at {100 * inside:.0f}% of the times")
+      f"{sd_level[28:40].max():.2f} at most inside the gap; true level inside the 90% band at {100 * inside:.0f}% of the times")
 
 steps = 15
 future = posterior.forecast(y_obs.unsqueeze(-1), steps, n_samples=1)[0, ..., 0]  # (draws, steps)
@@ -134,7 +134,7 @@ q05, q50, q95 = future.quantile(torch.tensor([0.05, 0.5, 0.95], dtype=dtype), di
 fig, axes = plt.subplots(1, 2, figsize=(13, 4.2), layout="constrained", gridspec_kw={"width_ratios": [2, 1]})
 ax = axes[0]
 t = torch.arange(T_obs)
-ax.axvspan(40, 51, color="gray", alpha=0.15, linewidth=0, label="gap")
+ax.axvspan(28, 39, color="gray", alpha=0.15, linewidth=0, label="gap")
 ax.scatter(t[observed], y_obs[observed], s=8, color="gray", label="observations")
 ax.fill_between(t, mean_level - 1.645 * sd_level, mean_level + 1.645 * sd_level, color="C0", alpha=0.3, linewidth=0)
 ax.plot(t, mean_level, color="C0", label="filtered level (90% band)")

@@ -77,14 +77,14 @@ with Guide(model) as guide:
 # (no MCMC) and maps the draws onto the model, so the result holds the model
 # latents ``intercept``, ``slope`` and ``sigma``, like the other traces.
 
-history = bbvi(model, guide, n_samples=8, epochs=800, lr=0.02, lrd=0.998, callback_frequency=5, verbose=False)
-handwritten = guide.sample(4000)
+history = bbvi(model, guide, n_samples=4, epochs=400, lr=0.04, lrd=0.996, callback_frequency=5, verbose=False)
+handwritten = guide.sample(1000)
 
 auto_guide = Guide(model, default_family="mean_field")
-auto_history = bbvi(model, auto_guide, n_samples=8, epochs=800, lr=0.02, lrd=0.998, callback_frequency=5, verbose=False)
-automatic = auto_guide.sample(4000)
+auto_history = bbvi(model, auto_guide, n_samples=4, epochs=400, lr=0.04, lrd=0.996, callback_frequency=5, verbose=False)
+automatic = auto_guide.sample(1000)
 
-nuts = model.sample(n_samples=1000, warmup_length=500, n_chains=4, progress_bar=False, seed=0, delta=0.9,
+nuts = model.sample(n_samples=250, warmup_length=150, n_chains=2, progress_bar=False, seed=0, delta=0.85,
                     chain_method="vectorized")
 summary = nuts.summary()
 print(summary)

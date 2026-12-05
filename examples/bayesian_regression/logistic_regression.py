@@ -50,7 +50,7 @@ with Model() as model:
 
 Graphics.plot_model(model)
 
-result = model.sample(1000, 500, n_chains=4, seed=3, delta=0.85, progress_bar=False)
+result = model.sample(300, 200, n_chains=2, seed=3, delta=0.85, chain_method="vectorized", progress_bar=False)
 print(summary({"alpha": result["alpha"], "beta": result["beta"], "a": result[a.name], "b": result[b.name]}).to_string())
 print(f"true values: a = {a_true}, b = {b_true}")
 print(check_diagnostics(result))

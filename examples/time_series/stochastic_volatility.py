@@ -39,7 +39,7 @@ dtype = torch.float64
 # %%
 # Simulated log-returns with volatility clustering
 # ------------------------------------------------
-n_steps = 60
+n_steps = 45
 mu_true, phi_true, sigma_true = -0.8, 0.85, 0.35
 h_true = AR(torch.tensor([phi_true], dtype=dtype), sigma_true, mu=mu_true, n_steps=n_steps).sample(1).squeeze(0)
 vol_true = torch.exp(0.5 * h_true)
@@ -59,9 +59,9 @@ with Model() as model:
     volatility = Exp("volatility", 0.5 * h)
     ObservedParameter("returns", Normal(0.0, volatility), returns)
 
-model.find_map(lr=0.03, epochs=150, verbose=False)
+model.find_map(lr=0.05, epochs=100, verbose=False)
 trace = model.sample(
-    300, 300, n_chains=2, init_scale=0.05, delta=0.85, max_depth=6, seed=0,
+    120, 120, n_chains=2, init_scale=0.05, delta=0.82, max_depth=5, seed=0,
     chain_method="vectorized", progress_bar=False,
 )
 diag = check_diagnostics(trace)

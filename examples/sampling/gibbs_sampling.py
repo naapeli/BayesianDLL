@@ -89,9 +89,9 @@ exact = torch.softmax(log_evidence, dim=0)
 # Four Gibbs chains converge quickly. The Metropolis variant is run as one
 # longer chain: it mixes so slowly that several short chains would disagree
 # (their R-hat would be far above 1.01), which is exactly the point here.
-gibbs = change_point_model("auto").sample(500, 300, n_chains=4, seed=0, progress_bar=False,
+gibbs = change_point_model("auto").sample(200, 150, n_chains=2, seed=0, progress_bar=False,
                                           chain_method="vectorized")
-metropolis = change_point_model("metropolis").sample(2000, 500, n_chains=1, seed=0, progress_bar=False,
+metropolis = change_point_model("metropolis").sample(800, 200, n_chains=1, seed=0, progress_bar=False,
                                                     check_convergence=False, chain_method="vectorized")
 
 print("samplers per block (Gibbs run):", list(zip(gibbs.sample_stats.params, gibbs.sample_stats.samplers)))
@@ -156,7 +156,7 @@ ax.legend(frameon=False, fontsize="small")
 
 ax = fig.add_subplot(grid[1, 1])
 ax.plot(gibbs["tau"][0].reshape(-1), drawstyle="steps-mid", label="Gibbs")
-ax.plot(metropolis["tau"][0, :500].reshape(-1), drawstyle="steps-mid", alpha=0.8, label="Metropolis")
+ax.plot(metropolis["tau"][0, :200].reshape(-1), drawstyle="steps-mid", alpha=0.8, label="Metropolis")
 ax.set_xlabel("iteration after warmup (first chain)")
 ax.set_ylabel("tau")
 ax.set_title("Trace of the change point")

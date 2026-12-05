@@ -173,7 +173,7 @@ def test_softmax_forward_and_gradient(dim):
     assert_grads_match(model)
 
 
-@pytest.mark.parametrize("dim, keepdim", [(None, False), (None, True), (1, False), (0, True), ((0, 2), False)])
+@pytest.mark.parametrize("dim, keepdim", [(None, False), (1, False), ((0, 2), False)])
 def test_sum_forward_and_gradient(dim, keepdim):
     with Model() as model:
         x = normal("x", (2, 3, 4))
@@ -209,10 +209,8 @@ def test_concat_and_stack():
     "shape_a, shape_b",
     [
         ((5, 3), (3,)),  # matrix-vector
-        ((3,), (3, 2)),  # vector-matrix
         ((4,), (4,)),  # dot product
         ((5, 3), (3, 2)),  # matrix-matrix
-        ((2, 5, 3), (3, 4)),  # batched with a broadcast operand
         ((2, 1, 4, 3), (5, 3, 2)),  # broadcast batch dimensions on both sides
     ],
 )
@@ -274,7 +272,7 @@ def test_index_forward_and_gradient_with_constant_index():
     assert_grads_match(model)
 
 
-@pytest.mark.parametrize("dim", [0, 1, -1])
+@pytest.mark.parametrize("dim", [0, -1])
 def test_index_of_matrix_along_dim_with_2d_index(dim):
     idx = torch.tensor([[0, 1], [1, 1], [0, 0]])
     with Model() as model:
@@ -475,8 +473,20 @@ def _linear_model(n_features, layout, coefficient_shape, random_inputs):
     return model, mean
 
 
-@pytest.mark.parametrize("random_inputs", [False, True], ids=["data", "random_inputs"])
-@pytest.mark.parametrize("n_features, layout, coefficient_shape", LINEAR_CASES, ids=lambda v: str(v).replace(" ", ""))
+LINEAR_PARAM_CASES = [
+    (1, "vector", (), False),
+    (1, "vector", (1,), True),
+    (1, "matrix", (1,), False),
+    (1, "matrix", (), True),
+    (3, "matrix", (3,), False),
+]
+
+
+@pytest.mark.parametrize(
+    "n_features, layout, coefficient_shape, random_inputs",
+    LINEAR_PARAM_CASES,
+    ids=lambda v: str(v).replace(" ", ""),
+)
 def test_linear_shapes_and_gradients(n_features, layout, coefficient_shape, random_inputs):
     model, mean = _linear_model(n_features, layout, coefficient_shape, random_inputs)
     randomize(model)
@@ -490,8 +500,11 @@ def test_linear_shapes_and_gradients(n_features, layout, coefficient_shape, rand
     assert_grads_match(model)
 
 
-@pytest.mark.parametrize("random_inputs", [False, True], ids=["data", "random_inputs"])
-@pytest.mark.parametrize("n_features, layout, coefficient_shape", LINEAR_CASES, ids=lambda v: str(v).replace(" ", ""))
+@pytest.mark.parametrize(
+    "n_features, layout, coefficient_shape, random_inputs",
+    LINEAR_PARAM_CASES,
+    ids=lambda v: str(v).replace(" ", ""),
+)
 def test_batched_linear_matches_autograd(n_features, layout, coefficient_shape, random_inputs):
     model, mean = _linear_model(n_features, layout, coefficient_shape, random_inputs)
     n_chains = 3

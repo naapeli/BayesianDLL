@@ -29,7 +29,7 @@ from BayesianDLL.Evaluation import check_diagnostics
 
 torch.manual_seed(3)
 
-n_obs = 600
+n_obs = 300
 beta_true = torch.tensor([1.1, -0.8], dtype=torch.float64)
 cuts_true = torch.tensor([-1.2, 0.4, 1.8], dtype=torch.float64)
 x1 = torch.randn(n_obs, dtype=torch.float64)
@@ -53,7 +53,7 @@ with Model() as model:
         ObservedParameter("y", OrderedLogistic(eta, cuts), y)
 
 start = time.perf_counter()
-result = model.sample(400, 300, n_chains=4, seed=1, progress_bar=False, chain_method="vectorized")
+result = model.sample(150, 150, n_chains=2, seed=1, progress_bar=False, chain_method="vectorized")
 elapsed = time.perf_counter() - start
 summary = result.summary()
 print(summary.to_string())

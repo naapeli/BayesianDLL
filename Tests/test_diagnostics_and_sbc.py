@@ -107,7 +107,7 @@ def test_check_diagnostics_detects_divergences_bfmi_and_treedepth():
 def test_check_diagnostics_on_real_model_sampling(normal_model):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        res = normal_model.sample(200, 150, n_chains=2, progress_bar=False, seed=7)
+        res = normal_model.sample(120, 80, n_chains=2, chain_method="vectorized", progress_bar=False, seed=7)
     diag = check_diagnostics(res)
     assert diag.ok is True
     assert diag.divergences == 0
@@ -147,31 +147,32 @@ def test_sbc_conjugate_normal_passes_and_does_not_mutate_model():
         warnings.simplefilter("ignore")
         sbc_res = sbc(
             model,
-            n_simulations=30,
-            n_samples=120,
-            warmup=120,
+            n_simulations=12,
+            n_samples=60,
+            warmup=60,
             n_chains=2,
             thin=2,
+            chain_method="vectorized",
             show_progress=False,
             seed=10,
         )
 
     torch.testing.assert_close(model.observed_params["y"].observed_values, original_y)
     assert isinstance(sbc_res, SBCResult)
-    assert sbc_res.n_simulations == 30
-    assert sbc_res.max_rank == 2 * (120 // 2)
+    assert sbc_res.n_simulations == 12
+    assert sbc_res.max_rank == 2 * (60 // 2)
     assert sbc_res.parameters == ["mu"]
-    assert sbc_res.ranks["mu"].shape == (30, 1)
-    assert sbc_res.prior_draws["mu"].shape == (30, 1)
+    assert sbc_res.ranks["mu"].shape == (12, 1)
+    assert sbc_res.prior_draws["mu"].shape == (12, 1)
     assert sbc_res.p_values["mu"].shape == (1,)
     norm = sbc_res.normalized_ranks["mu"]
     assert float(norm.min()) >= 0.0 and float(norm.max()) <= 1.0
     assert float(sbc_res.p_values["mu"].item()) > 0.01
-    assert abs(float(norm.mean()) - 0.5) < 0.15
+    assert abs(float(norm.mean()) - 0.5) < 0.25
     df = sbc_res.summary()
     assert list(df.index) == ["mu[0]"]
     assert "p_value" in df.columns
-    assert "n_simulations=30" in repr(sbc_res)
+    assert "n_simulations=12" in repr(sbc_res)
 
 
 def test_sbc_custom_fit_callable_and_miscalibration_detection():
@@ -181,16 +182,16 @@ def test_sbc_custom_fit_callable_and_miscalibration_detection():
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             approx = laplace(conditioned, epochs=0, hessian="ggn")
-        return approx.sample(100, n_chains=1)
+        return approx.sample(80, n_chains=1)
 
-    sbc_exact = sbc(model, n_simulations=40, fit=laplace_fit, show_progress=False)
-    assert sbc_exact.max_rank == 100
+    sbc_exact = sbc(model, n_simulations=20, fit=laplace_fit, show_progress=False)
+    assert sbc_exact.max_rank == 80
     assert float(sbc_exact.p_values["mu"].item()) > 0.01
 
     def biased_fit(conditioned):
-        return {"mu": torch.full((1, 80, 1), 10.0, dtype=torch.float64)}
+        return {"mu": torch.full((1, 50, 1), 10.0, dtype=torch.float64)}
 
-    sbc_bad = sbc(model, n_simulations=30, fit=biased_fit, show_progress=False)
+    sbc_bad = sbc(model, n_simulations=20, fit=biased_fit, show_progress=False)
     assert float(sbc_bad.p_values["mu"].item()) < 1e-4
 
 

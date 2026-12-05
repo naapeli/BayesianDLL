@@ -62,12 +62,12 @@ with Guide(model) as guide:
 # Fitting both guides
 # -------------------
 
-history_mean_field = bbvi(model, guide, n_samples=4, epochs=2000, lr=0.02, lrd=0.999, callback_frequency=10, verbose=False)
-mean_field = guide.sample(1000)
+history_mean_field = bbvi(model, guide, n_samples=2, epochs=700, lr=0.04, lrd=0.998, callback_frequency=10, verbose=False)
+mean_field = guide.sample(400)
 
 full_rank_guide = Guide(model, default_family="full_rank")
-history_full_rank = bbvi(model, full_rank_guide, n_samples=4, epochs=2000, lr=0.02, lrd=0.999, callback_frequency=10, verbose=False)
-full_rank = full_rank_guide.sample(1000)
+history_full_rank = bbvi(model, full_rank_guide, n_samples=2, epochs=700, lr=0.04, lrd=0.998, callback_frequency=10, verbose=False)
+full_rank = full_rank_guide.sample(400)
 
 for label, history in (("mean-field", history_mean_field), ("full-rank", history_full_rank)):
     print(f"{label:>10} guide: final ELBO estimate {sum(history[-20:]) / 20:.2f}")

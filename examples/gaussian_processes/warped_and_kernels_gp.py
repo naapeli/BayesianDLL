@@ -84,8 +84,8 @@ with Model() as warped_model:
     ObservedParameter("y", w_gp, y_warp)
 
 start = time.perf_counter()
-stat_map = stationary_model.find_map(lr=0.05, epochs=300, verbose=False)
-warp_map = warped_model.find_map(lr=0.05, epochs=350, verbose=False)
+stat_map = stationary_model.find_map(lr=0.06, epochs=150, verbose=False)
+warp_map = warped_model.find_map(lr=0.06, epochs=180, verbose=False)
 elapsed_warp = time.perf_counter() - start
 
 stationary_model.set_params(stat_map)
@@ -93,8 +93,8 @@ warped_model.set_params(warp_map)
 sx.set_value(grid_warp)
 wx.set_value(grid_warp)
 
-stat_draws = stationary_model.predict(stat_map.mode(), samples_per_step=300)["f"].reshape(-1, grid_warp.numel())
-warp_draws = warped_model.predict(warp_map.mode(), samples_per_step=300)["f"].reshape(-1, grid_warp.numel())
+stat_draws = stationary_model.predict(stat_map.mode(), samples_per_step=120)["f"].reshape(-1, grid_warp.numel())
+warp_draws = warped_model.predict(warp_map.mode(), samples_per_step=120)["f"].reshape(-1, grid_warp.numel())
 
 levels = torch.tensor([0.05, 0.5, 0.95], dtype=dtype)
 stat_q = torch.quantile(stat_draws, levels, dim=0)
@@ -186,10 +186,10 @@ for label, m_obj, x_node, w_obj, color in [
     ("TanhWarp", step_tanh_model, tx, tanh_warp, "tab:blue"),
     ("ChainWarp (Kumaraswamy + Tanh)", step_chain_model, cx, chain_warp, "tab:green"),
 ]:
-    res_map = m_obj.find_map(lr=0.05, epochs=350, verbose=False)
+    res_map = m_obj.find_map(lr=0.06, epochs=180, verbose=False)
     m_obj.set_params(res_map)
     x_node.set_value(grid_step)
-    draws = m_obj.predict(res_map.mode(), samples_per_step=300)["f"].reshape(-1, grid_step.numel())
+    draws = m_obj.predict(res_map.mode(), samples_per_step=120)["f"].reshape(-1, grid_step.numel())
     q = torch.quantile(draws, levels, dim=0)
     rmse = (q[1] - truth_step).square().mean().sqrt().item()
     warped_curve = None if w_obj is None else w_obj(grid_step).reshape(-1)
@@ -233,11 +233,11 @@ def surface_2d(X):
     return torch.sin(2.5 * torch.pi * (1.0 - (1.0 - x1).pow(4.5))) * torch.tanh(16.0 * (x2 - 0.5))
 
 
-n_2d = 180
+n_2d = 100
 X_2d = torch.rand(n_2d, 2, dtype=dtype)
 y_2d = surface_2d(X_2d) + 0.08 * torch.randn(n_2d, dtype=dtype)
 
-n_grid_2d = 45
+n_grid_2d = 30
 t1 = torch.linspace(0.0, 1.0, n_grid_2d, dtype=dtype)
 t2 = torch.linspace(0.0, 1.0, n_grid_2d, dtype=dtype)
 T1, T2 = torch.meshgrid(t1, t2, indexing="ij")
@@ -272,10 +272,10 @@ for label, m_obj, x_node in [
     ("Stationary ARD RBF", surf_rbf_model, sx2),
     ("ChainWarp (Kumaraswamy x1 + Tanh x2)", surf_chain_model, cx2),
 ]:
-    res_map = m_obj.find_map(lr=0.05, epochs=350, verbose=False)
+    res_map = m_obj.find_map(lr=0.06, epochs=160, verbose=False)
     m_obj.set_params(res_map)
     x_node.set_value(X_grid_2d)
-    pred = m_obj.predict(res_map.mode(), samples_per_step=100)["f"].reshape(-1, X_grid_2d.shape[0]).mean(0)
+    pred = m_obj.predict(res_map.mode(), samples_per_step=50)["f"].reshape(-1, X_grid_2d.shape[0]).mean(0)
     pred_2d = pred.reshape(n_grid_2d, n_grid_2d)
     rmse_2d = (pred_2d - truth_2d).square().mean().sqrt().item()
     print(f"2-D surface {label:>36}: RMSE {rmse_2d:.3f}")
@@ -285,7 +285,7 @@ fig, axes = plt.subplots(1, 4, figsize=(16, 3.8), layout="constrained")
 vmin, vmax = -1.1, 1.1
 im = axes[0].pcolormesh(T1, T2, truth_2d, shading="auto", cmap="RdBu_r", vmin=vmin, vmax=vmax)
 axes[0].scatter(X_2d[:, 0], X_2d[:, 1], s=8, color="black", alpha=0.55)
-axes[0].set(xlabel=r"$x_1$", ylabel=r"$x_2$", title="Truth + 180 observations")
+axes[0].set(xlabel=r"$x_1$", ylabel=r"$x_2$", title=f"Truth + {n_2d} observations")
 
 for ax, (label, pred_2d, rmse_2d) in zip(axes[1:3], surf_results):
     ax.pcolormesh(T1, T2, pred_2d, shading="auto", cmap="RdBu_r", vmin=vmin, vmax=vmax)
@@ -363,10 +363,10 @@ def fit_and_predict(kernel_builder, y_target):
         noise = Exp("noise", RandomParameter("log_noise", Normal(-4.5, 1.0)))
         gp = ExactGP("f", x_node, kernel_builder(), noise_variance=noise)
         ObservedParameter("y", gp, y_target)
-    res = model.find_map(lr=0.05, epochs=350, verbose=False)
+    res = model.find_map(lr=0.06, epochs=160, verbose=False)
     model.set_params(res)
     x_node.set_value(grid_ext)
-    draws = model.predict(res.mode(), samples_per_step=300)["f"].reshape(-1, grid_ext.numel())
+    draws = model.predict(res.mode(), samples_per_step=120)["f"].reshape(-1, grid_ext.numel())
     return torch.quantile(draws, levels, dim=0)
 
 

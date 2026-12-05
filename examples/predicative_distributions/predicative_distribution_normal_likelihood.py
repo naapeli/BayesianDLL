@@ -44,7 +44,7 @@ prior_predictive = model.prior_predicative(30, samples_per_step=5, progress_bar=
 print("\nprior draws of the parameters")
 print(summary(prior_predictive.prior).to_string())
 
-result = model.sample(1000, 500, n_chains=4, seed=0, delta=0.85, progress_bar=False)
+result = model.sample(300, 200, n_chains=2, seed=0, delta=0.85, chain_method="vectorized", progress_bar=False)
 print("\nposterior")
 print(summary(result).to_string())
 posterior_predictive = model.posterior_predicative(result, n_samples=30, samples_per_step=5, progress_bar=False)

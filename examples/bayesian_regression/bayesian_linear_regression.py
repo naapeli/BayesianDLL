@@ -58,7 +58,7 @@ with Model() as model:
 
 Graphics.plot_model(model)
 
-result = model.sample(1000, 500, n_chains=4, seed=1, delta=0.85, progress_bar=False)
+result = model.sample(300, 150, n_chains=2, seed=1, delta=0.85, chain_method="vectorized", progress_bar=False)
 print(summary({"alpha": result["alpha"], "beta": result["beta"], "sigma": result["sigma"], "a": result[a.name]}).to_string())
 print(f"true values: a = {a_true}, b = {b_true}, sigma = {sigma_true}")
 print("divergent transitions:", sum(result.divergences))
@@ -70,14 +70,14 @@ print(check_diagnostics(result))
 # Replacing the covariate with ``Data.set_value`` resizes the plate, so the
 # same model draws replicated responses at new inputs.
 x_centred.set_value(x_test - x_center)
-held_out = model.posterior_predicative(result, n_samples=1000, samples_per_step=4, progress_bar=False)["y"]
+held_out = model.posterior_predicative(result, n_samples=200, samples_per_step=2, progress_bar=False)["y"]
 held_out = held_out.reshape(-1, len(x_test))
 inside = (held_out.quantile(0.025, 0) <= y_test) & (y_test <= held_out.quantile(0.975, 0))
 print(f"held-out points inside their 95% predictive interval: {int(inside.sum())} of {len(x_test)}")
 
 x_grid = torch.linspace(x.min(), x.max(), 100, dtype=torch.float64)
 x_centred.set_value(x_grid - x_center)
-new_y = model.posterior_predicative(result, n_samples=1000, samples_per_step=4, progress_bar=False)["y"]
+new_y = model.posterior_predicative(result, n_samples=200, samples_per_step=2, progress_bar=False)["y"]
 new_y = new_y.reshape(-1, len(x_grid))
 line = result["alpha"].reshape(-1, 1) + result["beta"].reshape(-1, 1) * (x_grid - x_center)
 

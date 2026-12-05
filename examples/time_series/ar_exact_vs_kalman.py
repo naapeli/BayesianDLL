@@ -35,7 +35,7 @@ dtype = torch.float64
 # %%
 # Simulated AR(2) series
 # ----------------------
-n_steps = 80
+n_steps = 50
 phi_true = torch.tensor([0.6, -0.3], dtype=dtype)
 sigma_true, mu_true = 0.8, 1.5
 y = AR(phi_true, sigma_true, mu_true, n_steps=n_steps).sample(1)[0]
@@ -63,7 +63,7 @@ results, seconds = {}, {}
 for name, likelihood in likelihoods.items():
     model = build(likelihood)
     start = time.perf_counter()
-    results[name] = model.sample(200, 200, n_chains=4, seed=1, chain_method="vectorized", progress_bar=False)
+    results[name] = model.sample(80, 80, n_chains=2, max_depth=6, seed=1, chain_method="vectorized", progress_bar=False)
     seconds[name] = time.perf_counter() - start
     print(f"{name}: divergences = {sum(results[name].divergences)}, {seconds[name]:.1f} s")
 

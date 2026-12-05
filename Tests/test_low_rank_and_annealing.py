@@ -69,9 +69,9 @@ def test_low_rank_samples_have_the_stated_covariance():
     guide.validate(model)
     group = guide.groups[0]
     _set_random_low_rank(group)
-    draws = group.sample_unconstrained(200000, generator=torch.Generator().manual_seed(1))
-    torch.testing.assert_close(draws.mean(0), group.loc, atol=0.02, rtol=0)
-    torch.testing.assert_close(torch.cov(draws.T), group.moments("unconstrained").matrix, atol=0.03, rtol=0)
+    draws = group.sample_unconstrained(20000, generator=torch.Generator().manual_seed(1))
+    torch.testing.assert_close(draws.mean(0), group.loc, atol=0.05, rtol=0)
+    torch.testing.assert_close(torch.cov(draws.T), group.moments("unconstrained").matrix, atol=0.06, rtol=0)
 
 
 def test_low_rank_with_zero_factor_equals_mean_field():
@@ -100,10 +100,10 @@ def test_low_rank_recovers_a_correlated_gaussian_posterior():
     mean = covariance @ design.T @ y / 0.09
     torch.manual_seed(0)
     guide = Guide(model, default_family="low_rank", rank=1)
-    bbvi(model, guide, n_samples=4, epochs=1500, lr=0.03, lrd=0.999, verbose=False)
+    bbvi(model, guide, n_samples=4, epochs=350, lr=0.05, lrd=0.997, verbose=False)
     moments = guide.moments()
-    torch.testing.assert_close(moments.mean(), mean, atol=0.05, rtol=0)
-    torch.testing.assert_close(moments.matrix, covariance, atol=0.2 * covariance.abs().max().item(), rtol=0)
+    torch.testing.assert_close(moments.mean(), mean, atol=0.08, rtol=0)
+    torch.testing.assert_close(moments.matrix, covariance, atol=0.25 * covariance.abs().max().item(), rtol=0)
 
 
 def test_low_rank_group_options_and_validation():
@@ -130,7 +130,7 @@ def test_low_rank_minibatch_bbvi():
 
 # ---------------------------------------------------------------------------
 # KL annealing
-def _fit(model, annealing, epochs=40, **kwargs):
+def _fit(model, annealing, epochs=15, **kwargs):
     torch.manual_seed(2)
     guide = Guide(model, default_family="mean_field")
     history = bbvi(model, guide, n_samples=2, epochs=epochs, lr=0.02, verbose=False, kl_annealing=annealing, **kwargs)

@@ -36,9 +36,9 @@ from BayesianDLL.Evaluation import check_diagnostics, summary as summarize
 torch.manual_seed(2)
 
 
-def fit(model, label, n=250, warmup=200):
+def fit(model, label, n=120, warmup=120):
     start = time.perf_counter()
-    result = model.sample(n, warmup, n_chains=4, seed=1, progress_bar=False, chain_method="vectorized")
+    result = model.sample(n, warmup, n_chains=2, seed=1, progress_bar=False, chain_method="vectorized")
     elapsed = time.perf_counter() - start
     table = result.summary()
     print(f"\n{label}")
@@ -127,7 +127,7 @@ plt.show()
 # is compared with ``DirichletMultinomial`` and a ``Gamma`` prior on each
 # concentration.
 
-n_samples, n_trials = 80, 50
+n_samples, n_trials = 50, 50
 conc_true = torch.tensor([8.0, 4.0, 2.0, 1.5], dtype=torch.float64)
 y_dm = DirichletMultinomial(n_trials, conc_true).sample(n_samples)
 print(f"\nsd of the first proportion across samples: {(y_dm[:, 0] / n_trials).std():.3f}")

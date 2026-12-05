@@ -53,7 +53,7 @@ with Model() as walk_model:
     rate = Exp("rate", x)
     ObservedParameter("counts", Poisson(rate), counts)
 
-walk = walk_model.sample(350, 350, n_chains=4, seed=1, chain_method="vectorized", progress_bar=False)
+walk = walk_model.sample(150, 150, n_chains=2, max_depth=6, seed=1, chain_method="vectorized", progress_bar=False)
 log_rate = walk["x"].reshape(-1, T)
 inside = ((log_rate_true > log_rate.quantile(0.05, 0)) & (log_rate_true < log_rate.quantile(0.95, 0))).double().mean()
 print(summary({"sigma": walk["sigma"]}).to_string())
@@ -81,7 +81,7 @@ with Model() as ar_model:
     mu = RandomParameter("mu", Normal(0.0, 3.0))
     ObservedParameter("y", AR(phi, sigma, mu), y)
 
-ar = ar_model.sample(300, 300, n_chains=4, seed=2, chain_method="vectorized", progress_bar=False)
+ar = ar_model.sample(150, 150, n_chains=2, max_depth=6, seed=2, chain_method="vectorized", progress_bar=False)
 print(summary({"phi": ar["phi"], "sigma": ar["sigma"], "mu": ar["mu"]}).to_string())
 print(f"true values: phi = {phi_true.tolist()}, sigma = {sigma_true}, mu = {mu_true}")
 

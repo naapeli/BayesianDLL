@@ -10,7 +10,7 @@ The subsampled plate must take its size from a ``Data`` node
 (``plate("observations", x_data)``) so that the covariate and the observed
 values are sliced together.
 
-The model is a linear regression with a known noise scale, ``N = 20 000``
+The model is a linear regression with a known noise scale, ``N = 10 000``
 observations and a standardised covariate,
 
 .. math::
@@ -20,7 +20,7 @@ observations and a standardised covariate,
 Its posterior is Gaussian and known exactly, and with a standardised
 covariate the two coefficients are nearly independent, so the mean-field
 guide ``Guide(model, default_family="mean_field")`` can match it. The same guide is fitted twice, with
-minibatches of 1000 and with the full data, and both are compared with the
+minibatches of 500 and with the full data, and both are compared with the
 exact posterior. The figures show the ELBO traces against the amount of data
 processed,
 the marginal posteriors of both coefficients (the exact posterior is very
@@ -39,7 +39,7 @@ from BayesianDLL.Variational import bbvi
 
 torch.manual_seed(0)
 
-n_observations, batch_size, noise = 20_000, 1000, 1.0
+n_observations, batch_size, noise = 10_000, 500, 1.0
 x = torch.randn(n_observations, dtype=torch.float64)
 y = 0.5 + 1.5 * x + noise * torch.randn(n_observations, dtype=torch.float64)
 
@@ -66,11 +66,11 @@ exact_mean = exact_cov @ (design.T @ y / noise ** 2)
 # of likelihood terms evaluated rather than by wall-clock time.)
 
 runs = {}
-for label, size in (("minibatch (B = 1000)", batch_size), ("full batch", None)):
+for label, size in (("minibatch (B = 500)", batch_size), ("full batch", None)):
     torch.manual_seed(1)
     guide = Guide(model, default_family="mean_field")
     start = time.perf_counter()
-    history = bbvi(model, guide, n_samples=4, epochs=2500, lr=0.02, lrd=0.998, batch_size=size,
+    history = bbvi(model, guide, n_samples=2, epochs=800, lr=0.04, lrd=0.996, batch_size=size,
                    callback_frequency=10, verbose=False)
     seconds = time.perf_counter() - start
     runs[label] = (guide, history, seconds)
@@ -89,13 +89,13 @@ print(f"{'exact':>20}:          mean {[round(v, 4) for v in exact_mean.tolist()]
 # by a fraction of a posterior standard deviation, while the full-batch guide
 # lies on top of the exact posterior. Both widths match the exact ones.
 
-colors = {"minibatch (B = 1000)": "C0", "full batch": "C1"}
+colors = {"minibatch (B = 500)": "C0", "full batch": "C1"}
 fig, axes = plt.subplots(2, 2, figsize=(12, 8.5), layout="constrained")
 ax = axes[0, 0]
-window = 20
+window = 10
 for label, (guide, history, seconds) in runs.items():
-    smoothed = torch.tensor(history).unfold(0, window, 1).mean(-1)  # moving average of 20 records
-    per_record = 10 * (batch_size if label.startswith("minibatch") else n_observations) * 4  # 4 ELBO draws
+    smoothed = torch.tensor(history).unfold(0, window, 1).mean(-1)  # moving average of 10 records
+    per_record = 10 * (batch_size if label.startswith("minibatch") else n_observations) * 2  # 2 ELBO draws
     processed = per_record * torch.arange(1, len(history) + 1, dtype=torch.float64)
     ax.plot(processed[window - 1:], smoothed, color=colors[label], label=label)
 ax.set_xscale("log")
@@ -123,8 +123,8 @@ ax = axes[1, 1]
 shown = torch.randperm(n_observations)[:400]
 ax.scatter(x[shown], y[shown], s=6, color="grey", alpha=0.5, label="400 of the data points")
 grid = torch.linspace(-3.5, 3.5, 100, dtype=torch.float64)
-guide = runs["minibatch (B = 1000)"][0]
-draws = guide.sample(2000)
+guide = runs["minibatch (B = 500)"][0]
+draws = guide.sample(1000)
 lines = draws["intercept"].reshape(-1, 1) + draws["slope"].reshape(-1, 1) * grid
 ax.plot(grid, lines.mean(0), color="C0", label="minibatch fit, mean line")
 ax.fill_between(grid, lines.mean(0) - 1.96 * noise, lines.mean(0) + 1.96 * noise,

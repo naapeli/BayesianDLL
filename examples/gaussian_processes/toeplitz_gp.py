@@ -36,8 +36,8 @@ def true_signal(t):
     return torch.sin(t / 8.0) + 0.5 * torch.sin(t / 3.0 + 1.0)
 
 
-n_total = 4800
-n_train = 1200
+n_total = 2400
+n_train = 800
 t_all = torch.arange(n_total, dtype=torch.float64) * 0.05
 y_all = true_signal(t_all) + 0.3 * torch.randn(n_total, dtype=torch.float64)
 t, y = t_all[:n_train], y_all[:n_train]
@@ -64,7 +64,7 @@ model, f = build(ToeplitzGP, t, y)
 # -------------------------------------------
 
 start = time.perf_counter()
-map_result = model.find_map(lr=0.1, epochs=35, verbose=False)
+map_result = model.find_map(lr=0.15, epochs=25, verbose=False)
 elapsed = time.perf_counter() - start
 fitted = {name: model.deterministic_params[name].constrained_value.reshape(1, 1, -1)
           for name in ("lengthscale", "variance", "noise")}
@@ -82,10 +82,10 @@ print(f"type-II MAP estimate in {elapsed:.1f} s: lengthscale {fitted['lengthscal
 # (inputs off the grid fall back to a dense ``n* x n*`` conditional).
 # The band widens beyond the last reading.
 
-new_t = t_all[900:1800]
+new_t = t_all[600:1200]
 model.data["t"].set_value(new_t)
 start = time.perf_counter()
-draws = model.predict(map_result.mode(), samples_per_step=300)["f"].squeeze(0)
+draws = model.predict(map_result.mode(), samples_per_step=120)["f"].squeeze(0)
 print(f"{draws.shape[1]} predictive points, {draws.shape[0]} draws in {time.perf_counter() - start:.2f} s")
 lower, median, upper = torch.quantile(draws, torch.tensor([0.05, 0.5, 0.95], dtype=draws.dtype), dim=0)
 width = upper - lower
@@ -106,22 +106,19 @@ print(f"90% band width: {width[inside - 1]:.2f} at the last reading, {width[-1]:
 def time_evaluation(cls, size):
     timing_model, _ = build(cls, t_all[:size], y_all[:size])
     timing_model.joint_grad_log_prob()
-    best = float("inf")
-    for _ in range(2):
-        start = time.perf_counter()
-        timing_model.model_log_prob()
-        timing_model.joint_grad_log_prob()
-        best = min(best, time.perf_counter() - start)
-    return best
+    start = time.perf_counter()
+    timing_model.model_log_prob()
+    timing_model.joint_grad_log_prob()
+    return time.perf_counter() - start
 
 
-sizes = [600, 1200, 2400, 4800]
+sizes = [400, 800, 1600, 2400]
 timings = {cls.__name__: [time_evaluation(cls, s) for s in sizes] for cls in (ExactGP, ToeplitzGP)}
 for name, values in timings.items():
     print(name, ", ".join(f"n={s}: {1000 * v:.0f} ms" for s, v in zip(sizes, values)))
 
 fig, (ax, ax_time) = plt.subplots(1, 2, figsize=(13, 4.2), layout="constrained", gridspec_kw={"width_ratios": [2, 1]})
-window = t >= 45.0
+window = t >= 30.0
 ax.scatter(t[window], y[window], s=6, color="0.6", label="readings")
 ax.fill_between(new_t, lower, upper, color="tab:purple", alpha=0.3, label="90% band of f")
 ax.plot(new_t, median, color="tab:purple", label="median of f")

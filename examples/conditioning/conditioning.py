@@ -47,7 +47,7 @@ with Model() as model:
 
 # All chains run in one process (``chain_method="vectorized"``), which avoids
 # starting worker processes for each of the five fits.
-options = {"n_samples": 800, "warmup_length": 400, "n_chains": 4, "delta": 0.85, "chain_method": "vectorized",
+options = {"n_samples": 250, "warmup_length": 150, "n_chains": 2, "delta": 0.85, "chain_method": "vectorized",
            "progress_bar": False}
 
 

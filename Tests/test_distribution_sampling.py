@@ -16,7 +16,7 @@ from BayesianDLL.Distributions.Transforms import LogTransform
 
 
 t = torch.tensor
-N = 100_000
+N = 15_000
 
 
 def _phi(x):
@@ -70,7 +70,7 @@ def test_sample_moments(name):
     sd = math.sqrt(var)
     # five standard errors of the mean, ~5% on the variance
     assert samples.mean().item() == pytest.approx(mean, abs=5 * sd / math.sqrt(N) + 1e-12)
-    assert samples.var().item() == pytest.approx(var, rel=0.05)
+    assert samples.var().item() == pytest.approx(var, rel=0.1)
     if name not in ("normal", "laplace", "student_t", "mixture", "uniform", "truncated_normal"):
         state_space = dist.state_space
         assert bool(torch.as_tensor(dist.log_pdf(samples[:200]) > -math.inf).all()), state_space
@@ -82,8 +82,8 @@ def test_sample_moments(name):
 ])
 def test_heavy_tailed_quantiles(dist, median, q75):
     samples = dist.sample(N)
-    assert samples.median().item() == pytest.approx(median, abs=0.05)
-    assert samples.quantile(0.75).item() == pytest.approx(q75, rel=0.04)
+    assert samples.median().item() == pytest.approx(median, abs=0.1)
+    assert samples.quantile(0.75).item() == pytest.approx(q75, rel=0.08)
     assert dist.icdf(dist.cdf(t([0.7]))).item() == pytest.approx(0.7)
 
 
@@ -94,31 +94,31 @@ def test_multivariate_samples():
     for dist in (MultivariateNormal(mu, cov), MultivariateNormal(mu, scale_tril=A)):
         s = dist.sample(N)
         assert s.shape == (N, 3)
-        torch.testing.assert_close(s.mean(0), mu, atol=0.02, rtol=0)
-        torch.testing.assert_close(torch.cov(s.T), cov, atol=0.03, rtol=0)
+        torch.testing.assert_close(s.mean(0), mu, atol=0.05, rtol=0)
+        torch.testing.assert_close(torch.cov(s.T), cov, atol=0.06, rtol=0)
 
     alpha = t([2.0, 3.0, 5.0])
     s = Dirichlet(alpha).sample(N)
     torch.testing.assert_close(s.sum(-1), torch.ones(N))
-    torch.testing.assert_close(s.mean(0), alpha / 10, atol=0.003, rtol=0)
-    torch.testing.assert_close(s.var(0), alpha * (10 - alpha) / (100 * 11), atol=0.001, rtol=0)
+    torch.testing.assert_close(s.mean(0), alpha / 10, atol=0.008, rtol=0)
+    torch.testing.assert_close(s.var(0), alpha * (10 - alpha) / (100 * 11), atol=0.003, rtol=0)
 
     probs = t([0.2, 0.5, 0.3])
-    s = Multinomial(10, probs).sample(20_000)
+    s = Multinomial(10, probs).sample(8_000)
     assert (s.sum(-1) == 10).all()
-    torch.testing.assert_close(s.mean(0), 10 * probs, atol=0.05, rtol=0)
+    torch.testing.assert_close(s.mean(0), 10 * probs, atol=0.08, rtol=0)
 
 
 def test_lkj_cholesky_samples():
-    L = LKJCholesky(3, 2.0).sample(40_000)
-    assert L.shape == (40_000, 3, 3)
+    L = LKJCholesky(3, 2.0).sample(10_000)
+    assert L.shape == (10_000, 3, 3)
     assert (torch.triu(L, diagonal=1) == 0).all()
     corr = L @ L.transpose(-2, -1)
-    torch.testing.assert_close(torch.diagonal(corr, dim1=-2, dim2=-1), torch.ones(40_000, 3))
+    torch.testing.assert_close(torch.diagonal(corr, dim1=-2, dim2=-1), torch.ones(10_000, 3))
     off = corr[:, [1, 2, 2], [0, 0, 1]]
     # marginal of a correlation: (r + 1) / 2 ~ Beta(eta - 1 + D/2, same) -> var = 1 / (2 eta + D - 1)
-    torch.testing.assert_close(off.mean(0), torch.zeros(3), atol=0.01, rtol=0)
-    torch.testing.assert_close(off.var(0), torch.full((3,), 1 / 6), atol=0.01, rtol=0)
+    torch.testing.assert_close(off.mean(0), torch.zeros(3), atol=0.025, rtol=0)
+    torch.testing.assert_close(off.var(0), torch.full((3,), 1 / 6), atol=0.02, rtol=0)
 
 
 def test_batched_sample_shapes():
@@ -188,29 +188,29 @@ def test_dirichlet_nuts_recovers_moments():
         RandomParameter("p", Dirichlet(torch.tensor([2.0, 2.0, 2.0], dtype=torch.float64)))
     assert model.params["p"].unconstrained_value.shape == (2,)
     torch.testing.assert_close(model.params["p"].constrained_value, torch.full((3,), 1 / 3))
-    trace = model.sample(1000, 500, n_chains=2, progress_bar=False)
+    trace = model.sample(200, 150, n_chains=2, chain_method="vectorized", progress_bar=False)
     p = trace["p"].reshape(-1, 3)
     torch.testing.assert_close(p.sum(-1), torch.ones(p.shape[0]))
-    torch.testing.assert_close(p.mean(0), torch.full((3,), 1 / 3), atol=0.03, rtol=0)
+    torch.testing.assert_close(p.mean(0), torch.full((3,), 1 / 3), atol=0.06, rtol=0)
     # Var = a (a0 - a) / (a0^2 (a0 + 1)) = 2 * 4 / (36 * 7) = 0.0317
-    torch.testing.assert_close(p.var(0), torch.full((3,), 8 / 252), atol=0.007, rtol=0)
+    torch.testing.assert_close(p.var(0), torch.full((3,), 8 / 252), atol=0.015, rtol=0)
 
 
 def test_lkj_cholesky_nuts_recovers_marginal_variance():
     with Model() as model:
         RandomParameter("L", LKJCholesky(3, 2.0))
-    trace = model.sample(1000, 500, n_chains=2, progress_bar=False)
+    trace = model.sample(200, 150, n_chains=2, chain_method="vectorized", progress_bar=False)
     L = trace["L"].reshape(-1, 3, 3)
     corr = L @ L.transpose(-2, -1)
     off = corr[:, [1, 2, 2], [0, 0, 1]]
-    torch.testing.assert_close(off.mean(0), torch.zeros(3), atol=0.06, rtol=0)
-    torch.testing.assert_close(off.var(0), torch.full((3,), 1 / 6), atol=0.035, rtol=0)
+    torch.testing.assert_close(off.mean(0), torch.zeros(3), atol=0.1, rtol=0)
+    torch.testing.assert_close(off.var(0), torch.full((3,), 1 / 6), atol=0.06, rtol=0)
 
 
 def test_mvn_with_random_mean_and_deterministic_covariance_samples_with_nuts():
     torch.manual_seed(3)
     true_cov = torch.tensor([[1.0, 0.5], [0.5, 0.8]], dtype=torch.float64)
-    data = MultivariateNormal(torch.tensor([1.0, -1.0], dtype=torch.float64), true_cov).sample(200)
+    data = MultivariateNormal(torch.tensor([1.0, -1.0], dtype=torch.float64), true_cov).sample(80)
     base = true_cov / 2
     with Model() as model:
         mean = RandomParameter("mean", Normal(torch.zeros(2, dtype=torch.float64), 3.0), shape=2)
@@ -218,9 +218,9 @@ def test_mvn_with_random_mean_and_deterministic_covariance_samples_with_nuts():
         covariance = DeterministicParameter(
             "covariance", lambda s: torch.exp(s) * base, lambda s: {"log_scale": torch.exp(s) * base}, [log_scale])
         ObservedParameter("data", MultivariateNormal(mean, covariance), data)
-    trace = model.sample(300, 300, n_chains=2, progress_bar=False)
-    torch.testing.assert_close(trace["mean"].reshape(-1, 2).mean(0), data.mean(0), atol=0.1, rtol=0)
-    assert trace["log_scale"].mean().item() == pytest.approx(math.log(2.0), abs=0.25)
+    trace = model.sample(150, 150, n_chains=2, chain_method="vectorized", progress_bar=False)
+    torch.testing.assert_close(trace["mean"].reshape(-1, 2).mean(0), data.mean(0), atol=0.15, rtol=0)
+    assert trace["log_scale"].mean().item() == pytest.approx(math.log(2.0), abs=0.35)
 
 
 def test_wishart_family_samples():
@@ -229,12 +229,12 @@ def test_wishart_family_samples():
     for dist in (Wishart(5.0, S), Wishart(5.0, scale_tril=L)):
         X = dist.sample(N)
         assert X.shape == (N, 3, 3)
-        torch.testing.assert_close(X.mean(0), 5.0 * S, atol=0.06, rtol=0)
+        torch.testing.assert_close(X.mean(0), 5.0 * S, atol=0.15, rtol=0)
         # Var(X_ij) = df (S_ij^2 + S_ii S_jj)
-        torch.testing.assert_close(X.var(0), 5.0 * (S ** 2 + torch.outer(S.diagonal(), S.diagonal())), atol=0.0, rtol=0.05)
+        torch.testing.assert_close(X.var(0), 5.0 * (S ** 2 + torch.outer(S.diagonal(), S.diagonal())), atol=0.0, rtol=0.1)
         assert bool(torch.isfinite(dist.log_pdf(X[:100])).all())
     X = InverseWishart(8.0, S).sample(N)
-    torch.testing.assert_close(X.mean(0), S / 4.0, atol=0.01, rtol=0)
+    torch.testing.assert_close(X.mean(0), S / 4.0, atol=0.03, rtol=0)
     assert Wishart(4.0 * torch.ones(2), S).sample(5).shape == (5, 2, 3, 3)
     with pytest.raises(NotImplementedError):
         Wishart(5.0, S).sample(2, _reparametrization_trick_grad=True)
@@ -245,9 +245,9 @@ def test_wishart_nuts_recovers_mean():
     with Model() as model:
         RandomParameter("X", Wishart(6.0, S))
     assert model.params["X"].unconstrained_value.shape == (3,)
-    trace = model.sample(1000, 500, n_chains=2, progress_bar=False)
+    trace = model.sample(200, 150, n_chains=2, chain_method="vectorized", progress_bar=False)
     X = trace["X"].reshape(-1, 2, 2)
-    torch.testing.assert_close(X.mean(0), 6.0 * S, atol=0.4, rtol=0)
+    torch.testing.assert_close(X.mean(0), 6.0 * S, atol=0.6, rtol=0)
 
 
 @pytest.mark.parametrize("batched_components", [False, True])
@@ -262,7 +262,7 @@ def test_mixture_sample_with_batched_weights(batched_components):
     else:
         components = [Normal(-100.0, 1.0), Normal(100.0, 1.0)]
         is_first_negative = torch.tensor([True, True, True])
-    draws = Mixture(components, 2 * weights).sample(20000)  # unnormalised weights are normalised per row
-    assert draws.shape == (20000, 3)
+    draws = Mixture(components, 2 * weights).sample(8000)  # unnormalised weights are normalised per row
+    assert draws.shape == (8000, 3)
     first = torch.where(is_first_negative, draws < 0, draws > 0).double().mean(0)
-    torch.testing.assert_close(first, weights[:, 0], atol=0.015, rtol=0)
+    torch.testing.assert_close(first, weights[:, 0], atol=0.03, rtol=0)

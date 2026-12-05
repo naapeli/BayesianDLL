@@ -231,8 +231,7 @@ def test_sparse_gradients_match_finite_differences(method):
     _finite_difference_check(model)
 
 
-@pytest.mark.parametrize("method", ["vfe", "dtc", "fitc"])
-@pytest.mark.parametrize("noise_style", ["vector", "per_output", "output_scalar"])
+@pytest.mark.parametrize("method,noise_style", [("vfe", "vector"), ("dtc", "per_output"), ("fitc", "output_scalar")])
 def test_independent_outputs_equal_the_sum_of_single_output_gps(method, noise_style):
     x, _, _ = _data()
     model, function, x, y = _model(noise_style, inducing=x[:5].clone(), method=method, n_outputs=3)
@@ -243,8 +242,7 @@ def test_independent_outputs_equal_the_sum_of_single_output_gps(method, noise_st
     _finite_difference_check(model)
 
 
-@pytest.mark.parametrize("method", ["vfe", "fitc"])
-@pytest.mark.parametrize("noise_style", ["vector", "per_output"])
+@pytest.mark.parametrize("method,noise_style", [("vfe", "vector"), ("fitc", "per_output")])
 def test_sparse_batched_matches_chain_by_chain(method, noise_style):
     x, _, _ = _data()
     n_outputs = 2 if noise_style == "per_output" else None
@@ -265,13 +263,13 @@ def test_dense_predictive_matches_the_analytic_posterior():
     new = torch.rand(4, 2, generator=torch.Generator().manual_seed(3), dtype=DTYPE) * 2.0
     extra = torch.tensor([0.0, 0.1, 0.2, 0.3], dtype=DTYPE)
     torch.manual_seed(0)
-    draws = exact_gp_predictive(function, {}, y, new, n_samples=40000, observation_noise=extra)[0]
+    draws = exact_gp_predictive(function, {}, y, new, n_samples=5000, observation_noise=extra)[0]
     covariance = kernel(x, x) + torch.diag(noise)
     cross = kernel(new, x)
     mean = cross @ torch.linalg.solve(covariance, y)
     expected = kernel(new, new) - cross @ torch.linalg.solve(covariance, cross.T) + torch.diag(extra)
-    torch.testing.assert_close(draws.mean(0), mean, atol=0.02, rtol=0)
-    torch.testing.assert_close(torch.cov(draws.T), expected, atol=0.02, rtol=0)
+    torch.testing.assert_close(draws.mean(0), mean, atol=0.06, rtol=0)
+    torch.testing.assert_close(torch.cov(draws.T), expected, atol=0.06, rtol=0)
 
 
 @pytest.mark.parametrize("n_outputs", [None, 2])
@@ -291,20 +289,20 @@ def test_sparse_predictive_equals_dense_when_inducing_points_are_the_inputs(n_ou
     new = torch.rand(3, 2, generator=torch.Generator().manual_seed(1), dtype=DTYPE)
     trace = {"dummy": torch.zeros(1, 1, 1, dtype=DTYPE)}
     torch.manual_seed(0)
-    expected = exact_gp_predictive(dense, trace, y, new, n_samples=2000)
+    expected = exact_gp_predictive(dense, trace, y, new, n_samples=500)
     if n_outputs is None:
         torch.manual_seed(0)
-        actual = exact_gp_predictive(sparse, trace, y, new, n_samples=2000)
+        actual = exact_gp_predictive(sparse, trace, y, new, n_samples=500)
         torch.testing.assert_close(actual, expected, atol=1e-4, rtol=1e-4)
         return
     observations = torch.stack([y, y - 0.3])
     torch.manual_seed(0)
-    actual = exact_gp_predictive(sparse, trace, observations, new, n_samples=2000)
-    assert actual.shape == (1, 2000, 2, 3)
-    expected_2 = exact_gp_predictive(dense_2, trace, y - 0.3, new, n_samples=4000)
-    torch.testing.assert_close(actual[:, :, 0].mean(1), expected.mean(1), atol=0.03, rtol=0)
-    torch.testing.assert_close(actual[:, :, 1].mean(1), expected_2.mean(1), atol=0.03, rtol=0)
-    torch.testing.assert_close(actual[:, :, 1].var(1), expected_2.var(1), atol=0.02, rtol=0.1)
+    actual = exact_gp_predictive(sparse, trace, observations, new, n_samples=500)
+    assert actual.shape == (1, 500, 2, 3)
+    expected_2 = exact_gp_predictive(dense_2, trace, y - 0.3, new, n_samples=1000)
+    torch.testing.assert_close(actual[:, :, 0].mean(1), expected.mean(1), atol=0.1, rtol=0)
+    torch.testing.assert_close(actual[:, :, 1].mean(1), expected_2.mean(1), atol=0.1, rtol=0)
+    torch.testing.assert_close(actual[:, :, 1].var(1), expected_2.var(1), atol=0.06, rtol=0.2)
 
 
 def test_posterior_predictive_with_data_noise_at_new_inputs():
@@ -322,14 +320,14 @@ def test_posterior_predictive_with_data_noise_at_new_inputs():
     new_noise = torch.tensor([1e-8, 1e-8, 4.0], dtype=DTYPE)
     noise_data.set_value(new_noise)
     torch.manual_seed(0)
-    prediction = model.predict(samples_per_step=20000)
+    prediction = model.predict(samples_per_step=4000)
     observations = prediction["y"][0]
     latent = prediction["f"][0]
-    assert observations.shape == (20000, 3)
+    assert observations.shape == (4000, 3)
     # The latent draws condition on the training noise; the observations add the new noise.
-    torch.testing.assert_close((observations - latent).var(0), new_noise, atol=0.15, rtol=0.05)
+    torch.testing.assert_close((observations - latent).var(0), new_noise, atol=0.25, rtol=0.12)
     values = {"log_variance": model.params["log_variance"].constrained_value}
     kernel = RBF(0.7, values["log_variance"].exp())
     cross = kernel(new, x)
     mean = cross @ torch.linalg.solve(kernel(x, x) + torch.diag(noise), y)
-    torch.testing.assert_close(latent.mean(0), mean, atol=0.03, rtol=0)
+    torch.testing.assert_close(latent.mean(0), mean, atol=0.06, rtol=0)

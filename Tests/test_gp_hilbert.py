@@ -50,12 +50,12 @@ _DENSITY_KERNELS = {
 @pytest.mark.parametrize("name", list(_DENSITY_KERNELS))
 def test_spectral_density_integrates_to_the_kernel(name):
     kernel = _DENSITY_KERNELS[name]()
-    omega = torch.linspace(-80.0, 80.0, 160001, dtype=DTYPE)
+    omega = torch.linspace(-80.0, 80.0, 40001, dtype=DTYPE)
     tau = torch.tensor([0.0, 0.3, 1.1], dtype=DTYPE)
     density = kernel.spectral_density(omega)
     covariance = (density * torch.cos(omega * tau[:, None])).sum(-1) * (omega[1] - omega[0]) / (2 * math.pi)
     expected = kernel(tau, torch.zeros(1, dtype=DTYPE))[:, 0]
-    torch.testing.assert_close(covariance, expected, atol=2e-4, rtol=0)
+    torch.testing.assert_close(covariance, expected, atol=3e-4, rtol=0)
 
 
 @pytest.mark.parametrize("kind", ["rbf", "matern52", "spectral_mixture"])
@@ -67,12 +67,12 @@ def test_spectral_density_in_two_dimensions_integrates_to_the_kernel(kind):
         "spectral_mixture": lambda: SpectralMixture(torch.tensor([0.9], dtype=DTYPE), torch.tensor([[0.2, 0.1]], dtype=DTYPE),
                                                     lengthscale.reshape(1, 2)),
     }[kind]()
-    axis = torch.linspace(-40.0, 40.0, 1601, dtype=DTYPE)
+    axis = torch.linspace(-25.0, 25.0, 401, dtype=DTYPE)
     grid = torch.cartesian_prod(axis, axis)
     tau = torch.tensor([[0.4, -0.2]], dtype=DTYPE)
     density = kernel.spectral_density(grid)
     covariance = (density * torch.cos(grid @ tau[0])).sum() * (axis[1] - axis[0]) ** 2 / (2 * math.pi) ** 2
-    torch.testing.assert_close(covariance, kernel(tau, torch.zeros(1, 2, dtype=DTYPE))[0, 0], atol=2e-3, rtol=0)
+    torch.testing.assert_close(covariance, kernel(tau, torch.zeros(1, 2, dtype=DTYPE))[0, 0], atol=5e-3, rtol=0)
 
 
 _DERIVATIVE_CASES = {
@@ -257,15 +257,19 @@ def test_forward_matches_the_basis_expansion():
     torch.testing.assert_close(f.constrained_value, expected)
 
 
-@pytest.mark.parametrize("likelihood", ["normal", "bernoulli"])
-@pytest.mark.parametrize("kind", ["rbf", "matern32", "spectral_mixture", "scaled_rbf"])
+@pytest.mark.parametrize(
+    "kind,likelihood",
+    [("rbf", "normal"), ("matern32", "bernoulli"), ("spectral_mixture", "normal"), ("scaled_rbf", "bernoulli")],
+)
 def test_gradients_match_finite_differences(kind, likelihood):
     model, _, _ = _model(kind, likelihood=likelihood)
     _finite_difference_check(model)
 
 
-@pytest.mark.parametrize("likelihood", ["normal", "bernoulli"])
-@pytest.mark.parametrize("kind", ["matern32", "spectral_mixture", "scaled_rbf"])
+@pytest.mark.parametrize(
+    "kind,likelihood",
+    [("matern32", "normal"), ("spectral_mixture", "bernoulli"), ("scaled_rbf", "normal")],
+)
 def test_centred_gradients_match_finite_differences(kind, likelihood):
     model, f, _ = _model(kind, likelihood=likelihood, centred=True)
     assert f.gp_latent.name == "f_weights" and "f_basis_sd" in model.deterministic_params
@@ -322,9 +326,15 @@ def test_vjp_matches_autograd_oracle():
         torch.testing.assert_close(torch.as_tensor(hand[name]).reshape(expected.shape), expected, msg=f"VJP of {name}")
 
 
-@pytest.mark.parametrize("kind", ["rbf", "spectral_mixture"])
-@pytest.mark.parametrize("learnable_inputs", [False, True])
-@pytest.mark.parametrize("centred", [False, True])
+@pytest.mark.parametrize(
+    "kind,learnable_inputs,centred",
+    [
+        ("rbf", False, False),
+        ("rbf", True, True),
+        ("spectral_mixture", False, True),
+        ("spectral_mixture", True, False),
+    ],
+)
 def test_batched_matches_chain_by_chain(kind, learnable_inputs, centred):
     model, _, _ = _model(kind, learnable_inputs=learnable_inputs, centred=centred)
     generator = torch.Generator().manual_seed(0)

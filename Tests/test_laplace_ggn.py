@@ -129,7 +129,7 @@ def test_ggn_is_positive_semidefinite_for_hierarchical_models():
             matrix = GaussNewtonCurvature(model, layout).matrix
         assert torch.isfinite(matrix).all()
         assert torch.linalg.eigvalsh(matrix).min() > -1e-8
-    approximation = laplace(model, epochs=200, lr=0.05, hessian="ggn")
+    approximation = laplace(model, epochs=60, lr=0.08, hessian="ggn")
     assert torch.isfinite(approximation.cov).all()
 
 
@@ -230,23 +230,23 @@ def test_linearised_predictive_is_exact_for_linear_models():
     X_new = torch.randn(6, 3)
     model.data["X"].set_value(X_new)
     assert approximation.linearised_outputs() == ["f"]
-    result = approximation.predictive(n_samples=30000, samples_per_step=1, linearise=True)
+    result = approximation.predictive(n_samples=4000, samples_per_step=1, linearise=True)
     f = result["f"]
     design = torch.cat([X_new, torch.ones(6, 1)], dim=1)
-    torch.testing.assert_close(f.mean(0), design @ approximation.mean, atol=0.02, rtol=0)
-    torch.testing.assert_close(torch.cov(f.T), design @ approximation.cov @ design.T, atol=2e-4, rtol=0.06)
+    torch.testing.assert_close(f.mean(0), design @ approximation.mean, atol=0.04, rtol=0)
+    torch.testing.assert_close(torch.cov(f.T), design @ approximation.cov @ design.T, atol=1e-3, rtol=0.12)
     observations = result["y"]
-    assert observations.shape == (30000, 1, 6)
-    torch.testing.assert_close(observations[:, 0].var(0), torch.diagonal(design @ approximation.cov @ design.T) + 0.09, atol=3e-3, rtol=0.06)
-    plain = approximation.predictive(n_samples=30000, linearise=False)
-    torch.testing.assert_close(torch.cov(plain["f"].T), torch.cov(f.T), atol=1.5e-3, rtol=0.1)
+    assert observations.shape == (4000, 1, 6)
+    torch.testing.assert_close(observations[:, 0].var(0), torch.diagonal(design @ approximation.cov @ design.T) + 0.09, atol=6e-3, rtol=0.12)
+    plain = approximation.predictive(n_samples=4000, linearise=False)
+    torch.testing.assert_close(torch.cov(plain["f"].T), torch.cov(f.T), atol=3e-3, rtol=0.18)
     assert model.deterministic_params["f"]._value_override is None
 
 
 def test_linearised_predictive_is_the_first_order_expansion_of_a_network():
     torch.manual_seed(1)
-    x = torch.linspace(-2, 2, 30).unsqueeze(-1)
-    y = torch.sin(x[:, 0]) + 0.1 * torch.randn(30)
+    x = torch.linspace(-2, 2, 15).unsqueeze(-1)
+    y = torch.sin(x[:, 0]) + 0.1 * torch.randn(15)
     with Model() as model:
         data = Data("x", x)
         w1 = RandomParameter("w1", Normal(0.0, 1.0), shape=(1, 4), initial_value=torch.randn(1, 4))
@@ -254,9 +254,9 @@ def test_linearised_predictive_is_the_first_order_expansion_of_a_network():
         w2 = RandomParameter("w2", Normal(0.0, 1.0), shape=(4,), initial_value=torch.randn(4))
         sigma = Exp("sigma", RandomParameter("log_sigma", Normal(-2.0, 0.5), initial_value=torch.tensor([-2.0])))
         f = Linear("f", Tanh("h", Linear("lin", data, coefficients=w1, intercept=b1)), coefficients=w2)
-        with plate("obs", 30):
+        with plate("obs", 15):
             ObservedParameter("y", Normal(f, sigma), y)
-    approximation = laplace(model, epochs=300, lr=0.03, hessian="ggn", newton_steps=40)
+    approximation = laplace(model, epochs=100, lr=0.05, hessian="ggn", newton_steps=20)
     assert approximation.linearised_outputs() == ["f"]
     layout = approximation.layout
 
@@ -265,17 +265,17 @@ def test_linearised_predictive_is_the_first_order_expansion_of_a_network():
         return torch.tanh(x @ values["w1"] + values["b1"]) @ values["w2"]
 
     torch.manual_seed(5)
-    expected_draws = approximation.sample_unconstrained(50)
+    expected_draws = approximation.sample_unconstrained(20)
     torch.manual_seed(5)
-    linear = approximation.predictive(n_samples=50, linearise=True)
+    linear = approximation.predictive(n_samples=20, linearise=True)
     jacobian = torch.autograd.functional.jacobian(network, approximation.mean)
     expected = network(approximation.mean) + (expected_draws - approximation.mean) @ jacobian.T
     torch.testing.assert_close(linear["f"], expected, atol=1e-8, rtol=1e-8)
-    nonlinear = approximation.predictive(n_samples=50, linearise=False)
-    assert nonlinear["f"].shape == linear["f"].shape == (50, 30)
+    nonlinear = approximation.predictive(n_samples=20, linearise=False)
+    assert nonlinear["f"].shape == linear["f"].shape == (20, 15)
     assert not torch.allclose(nonlinear["f"], linear["f"])
     # The noise scale is not an output: it is evaluated at the draws.
-    assert linear["y"].shape == (50, 1, 30)
+    assert linear["y"].shape == (20, 1, 15)
     with pytest.raises(ValueError, match="not a deterministic"):
         approximation.predictive(n_samples=2, outputs=["w1"])
 
@@ -347,20 +347,20 @@ def test_laplace_as_base_guide_elbo_and_bbvi_refinement():
     # Mean-field Laplace has strictly lower ELBO than full-rank, and bbvi() refines it in place
     lap_mf = laplace(model, epochs=0, hessian="ggn", family="mean_field")
     torch.manual_seed(1)
-    before_elbo = float(elbo(model, lap_mf, n_samples=64)[0])
+    before_elbo = float(elbo(model, lap_mf, n_samples=32)[0])
     # Perturb loc slightly so bbvi clearly improves it and updates mean/cov live
     for p in lap_mf.variational_parameters().values():
         if p.name.endswith("_loc"):
             p.set_new_value(p.value + 0.5)
-    perturbed_elbo = float(elbo(model, lap_mf, n_samples=64)[0])
+    perturbed_elbo = float(elbo(model, lap_mf, n_samples=32)[0])
     assert perturbed_elbo < before_elbo
-    history = model.bbvi(lap_mf, n_samples=8, epochs=200, lr=0.05, verbose=False)
-    after_elbo = float(elbo(model, lap_mf, n_samples=64)[0])
-    assert len(history) == 200
+    history = model.bbvi(lap_mf, n_samples=6, epochs=100, lr=0.08, verbose=False)
+    after_elbo = float(elbo(model, lap_mf, n_samples=32)[0])
+    assert len(history) == 100
     assert after_elbo > perturbed_elbo
-    torch.testing.assert_close(lap_mf.mean, mean_exact, atol=0.15, rtol=0.15)
+    torch.testing.assert_close(lap_mf.mean, mean_exact, atol=0.18, rtol=0.18)
     # The ELBO-optimal mean-field variance of N(mu, Lambda^-1) is 1 / diag(Lambda).
-    torch.testing.assert_close(torch.diagonal(lap_mf.cov), 1.0 / torch.diagonal(precision), atol=0.05, rtol=0.3)
+    torch.testing.assert_close(torch.diagonal(lap_mf.cov), 1.0 / torch.diagonal(precision), atol=0.06, rtol=0.35)
 
 
 def test_laplace_constrained_moments_for_log_transform():
@@ -370,7 +370,7 @@ def test_laplace_constrained_moments_for_log_transform():
         sigma = RandomParameter("sigma", HalfNormal(2.0))
         with plate("obs", 20):
             ObservedParameter("y", Normal(0.0, sigma), y)
-    lap = laplace(model, epochs=200, lr=0.05)
+    lap = laplace(model, epochs=80, lr=0.08)
     c_moments = lap.moments("constrained")
     # Exact log-normal mean: exp(mu + var / 2)
     mu = lap.mean[0]

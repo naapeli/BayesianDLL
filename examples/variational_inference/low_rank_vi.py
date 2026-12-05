@@ -74,7 +74,7 @@ print(f"{'guide':18s} {'cov. parameters':>15s} {'KL(q || exact)':>15s} {'time':>
 for label, guide in guides.items():
     torch.manual_seed(1)
     start = time.perf_counter()
-    bbvi(model, guide, n_samples=4, epochs=1000, lr=0.03, lrd=0.998, verbose=False)
+    bbvi(model, guide, n_samples=2, epochs=500, lr=0.04, lrd=0.996, verbose=False)
     elapsed = time.perf_counter() - start
     moments = guide.moments()
     fitted[label] = moments

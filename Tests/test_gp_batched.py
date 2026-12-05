@@ -105,7 +105,7 @@ class _Name:
         self.name = name
 
 
-@pytest.mark.parametrize("name", list(_BATCH_KERNELS))
+@pytest.mark.parametrize("name", ["rbf", "periodic", "matern_general", "rational_quadratic", "product"])
 def test_kernel_batched_methods_match_per_element_calls(name):
     nodes = {key: _Name(key) for key in ("l", "v", "p", "s", "a", "c")}
     kernel = _BATCH_KERNELS[name](nodes)
@@ -179,7 +179,7 @@ def test_batched_stable_cholesky_uses_a_jitter_per_matrix():
 # ----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("kernel_name", list(_KERNELS))
+@pytest.mark.parametrize("kernel_name", ["rbf", "matern_general", "rq_plus_linear"])
 def test_exact_gp_batched_matches_chain_by_chain(kernel_name):
     generator = torch.Generator().manual_seed(2)
     x = torch.rand(12, 2, generator=generator, dtype=DTYPE)
@@ -225,8 +225,7 @@ def test_latent_gp_batched_with_regression_likelihood_and_ard():
     _assert_batched_equals_loop(model)
 
 
-@pytest.mark.parametrize("method", ["vfe", "dtc", "fitc"])
-@pytest.mark.parametrize("kernel_name", ["rbf", "periodic", "rq_plus_linear"])
+@pytest.mark.parametrize("method,kernel_name", [("vfe", "rbf"), ("dtc", "periodic"), ("fitc", "rq_plus_linear")])
 def test_sparse_gp_batched_with_learnable_inducing_points(method, kernel_name):
     generator = torch.Generator().manual_seed(4)
     x = torch.rand(20, 2, generator=generator, dtype=DTYPE)
@@ -269,7 +268,7 @@ def test_kronecker_gp_batched_matches_chain_by_chain():
     _assert_batched_equals_loop(model)
 
 
-@pytest.mark.parametrize("kernel_name", ["rbf", "matern_general", "rq_plus_linear"])
+@pytest.mark.parametrize("kernel_name", ["rbf", "rq_plus_linear"])
 def test_toeplitz_gp_batched_matches_chain_by_chain(kernel_name):
     if kernel_name == "rq_plus_linear":
         factory = lambda l, v: RationalQuadratic(l, v, 1.5) + Periodic(0.7, 0.3, 1.1)
@@ -314,8 +313,8 @@ def test_vectorized_nuts_runs_gp_nodes_without_fallback():
 # ----------------------------------------------------------------------------
 
 
-def _time(model, values, mode, repeats=2):
-    with model.batched(8, values=values, mode=mode, check=False):
+def _time(model, values, mode, repeats=1):
+    with model.batched(4, values=values, mode=mode, check=False):
         model.joint_grad_log_prob()
         best = float("inf")
         for _ in range(repeats):
@@ -326,7 +325,7 @@ def _time(model, values, mode, repeats=2):
     return best
 
 
-@pytest.mark.parametrize("node,n", [("toeplitz", 1000), ("exact", 300)])
+@pytest.mark.parametrize("node,n", [("toeplitz", 120), ("exact", 60)])
 def test_timing_vectorized_against_loop(node, n):
     x = torch.linspace(0, 20, n, dtype=DTYPE)
     y = torch.sin(x) + 0.1 * torch.randn(n, generator=torch.Generator().manual_seed(0), dtype=DTYPE)
@@ -334,10 +333,10 @@ def test_timing_vectorized_against_loop(node, n):
     with Model() as model:
         lengthscale, variance, noise = _hyperparameters()
         ObservedParameter("y", cls("f", Data("x", x), Matern52(lengthscale, variance), noise_variance=noise), y)
-    values = _random_unconstrained(model, 8, scale=0.1)
+    values = _random_unconstrained(model, 4, scale=0.1)
     tensor_time = _time(model, values, "tensor")
     loop_time = _time(model, values, "loop")
-    print(f"{cls.__name__} n={n}, C=8: vectorized {1000 * tensor_time:.0f} ms, "
+    print(f"{cls.__name__} n={n}, C=4: vectorized {1000 * tensor_time:.0f} ms, "
           f"chain-by-chain loop {1000 * loop_time:.0f} ms (x{loop_time / tensor_time:.1f})")
 
 

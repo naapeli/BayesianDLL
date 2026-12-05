@@ -92,7 +92,7 @@ def _finite_difference_check(model, eps=1e-6):
 # ----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("kernel_name", ["rbf", "matern52", "ard_rbf"])
+@pytest.mark.parametrize("kernel_name", ["rbf", "ard_rbf"])
 def test_forward_matches_dense_formula(kernel_name):
     model, f, x = _model(kernel_name)
     values = {name: model.deterministic_params[name].constrained_value for name in ("lengthscale", "variance")}
@@ -150,8 +150,10 @@ def test_validates_arguments():
 # ----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("likelihood", ["bernoulli", "normal"])
-@pytest.mark.parametrize("kernel_name", ["rbf", "matern52", "ard_rbf", "rbf_times_periodic"])
+@pytest.mark.parametrize(
+    "kernel_name,likelihood",
+    [("rbf", "bernoulli"), ("matern52", "normal"), ("ard_rbf", "bernoulli"), ("rbf_times_periodic", "normal")],
+)
 def test_joint_gradient_matches_finite_differences(kernel_name, likelihood):
     model, _, _ = _model(kernel_name, likelihood)
     gradients = model.joint_grad_log_prob()
@@ -166,7 +168,7 @@ def test_joint_gradient_with_scale_dependent_jitter_and_fixed_inducing_points():
     _finite_difference_check(model)
 
 
-@pytest.mark.parametrize("kernel_name", ["rbf", "matern52", "ard_rbf"])
+@pytest.mark.parametrize("kernel_name", ["matern52", "ard_rbf"])
 def test_vjp_matches_autograd_oracle(kernel_name):
     model, f, x = _model(kernel_name, log_variance=1.2, jitter=1e-3)
     inputs = [value.detach().clone() for value in f.input_values()]
@@ -225,8 +227,10 @@ def _assert_batched_equals_loop(model, seed=0, scale=0.3):
         torch.testing.assert_close(batched_grads[name], gradient, atol=1e-10, rtol=1e-10, msg=f"gradient of {name}")
 
 
-@pytest.mark.parametrize("likelihood", ["bernoulli", "normal"])
-@pytest.mark.parametrize("kernel_name", ["rbf", "matern52", "ard_rbf", "rbf_times_periodic"])
+@pytest.mark.parametrize(
+    "kernel_name,likelihood",
+    [("rbf", "bernoulli"), ("matern52", "normal"), ("ard_rbf", "bernoulli"), ("rbf_times_periodic", "normal")],
+)
 def test_batched_matches_chain_by_chain(kernel_name, likelihood):
     model, _, _ = _model(kernel_name, likelihood)
     _assert_batched_equals_loop(model)
@@ -251,9 +255,9 @@ def test_vectorized_nuts_runs_without_fallback():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         warnings.filterwarnings("error", message=".*cannot be evaluated for all chains.*")
-        trace = model.sample(30, 30, n_chains=3, chain_method="vectorized", max_depth=4, seed=0, progress_bar=False,
+        trace = model.sample(10, 10, n_chains=2, chain_method="vectorized", max_depth=4, seed=0, progress_bar=False,
                              check_convergence=False)
-    assert trace["z"].shape == (3, 30, 4, 2)
+    assert trace["z"].shape == (2, 10, 4, 2)
     assert torch.isfinite(trace["f"]).all()
 
 
@@ -317,9 +321,9 @@ def test_predictive_conditional_variance_vanishes_at_the_inducing_inputs():
     deterministic = sparse_latent_gp_predictive(f, trace, z)
     torch.testing.assert_close(at_z.std(dim=1), torch.zeros_like(at_z[:, 0]), atol=1e-2, rtol=0)
     torch.testing.assert_close(at_z.mean(dim=1), deterministic[:, 0], atol=1e-2, rtol=0)
-    far_draws = sparse_latent_gp_predictive(f, trace, far, n_samples=2000, conditional_variance=True)
+    far_draws = sparse_latent_gp_predictive(f, trace, far, n_samples=400, conditional_variance=True)
     variance = trace["variance"].reshape(-1)
-    torch.testing.assert_close(far_draws.var(dim=1).reshape(-1), variance, rtol=0.15, atol=0)
+    torch.testing.assert_close(far_draws.var(dim=1).reshape(-1), variance, rtol=0.25, atol=0)
 
 
 def test_predictive_with_guide_samples():

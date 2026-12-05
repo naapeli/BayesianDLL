@@ -38,7 +38,7 @@ from BayesianDLL.Evaluation import Graphics, check_diagnostics, compare, loo
 
 torch.manual_seed(9)
 
-n_obs = 200
+n_obs = 140
 trt = torch.bernoulli(torch.full((n_obs,), 0.5, dtype=torch.float64))
 age_z = torch.randn(n_obs, dtype=torch.float64)
 X = torch.stack([trt, age_z], dim=1)
@@ -76,7 +76,7 @@ def build_survival_model(family: str):
     return model
 
 
-sample_opts = dict(n_samples=400, warmup_length=300, n_chains=4, delta=0.9,
+sample_opts = dict(n_samples=150, warmup_length=150, n_chains=2, delta=0.85,
                    chain_method="vectorized", log_likelihood=True, progress_bar=False)
 
 fits = {

@@ -59,11 +59,11 @@ guides = {"mean-field": Guide(model, default_family="mean_field"), "full-rank": 
 histories = {}
 posteriors = {}
 for label, guide in guides.items():
-    histories[label] = bbvi(model, guide, n_samples=4, epochs=1500, lr=0.03, lrd=0.999, verbose=False)
-    posteriors[label] = guide.sample(2000)
-    print(f"{label:>22}: final ELBO estimate {sum(histories[label][-100:]) / 100:.2f}")
+    histories[label] = bbvi(model, guide, n_samples=4, epochs=600, lr=0.05, lrd=0.997, verbose=False)
+    posteriors[label] = guide.sample(1000)
+    print(f"{label:>22}: final ELBO estimate {sum(histories[label][-50:]) / 50:.2f}")
 
-reference = model.sample(n_samples=1000, warmup_length=500, n_chains=4, progress_bar=False, seed=0, metric="dense", delta=0.9,
+reference = model.sample(n_samples=250, warmup_length=150, n_chains=2, progress_bar=False, seed=0, metric="dense", delta=0.85,
                          chain_method="vectorized")
 summary = reference.summary()
 print(summary)
@@ -98,7 +98,7 @@ fig, axes = plt.subplots(2, 2, figsize=(12, 9), layout="constrained")
 ax = axes[0, 0]
 for label, history in histories.items():
     ax.plot(history, color=colors[label], label=label)
-final = min(sum(h[-100:]) / 100 for h in histories.values())
+final = min(sum(h[-50:]) / 50 for h in histories.values())
 ax.set_ylim(final - 40, max(max(h) for h in histories.values()) + 5)
 ax.set_xlabel("epoch")
 ax.set_ylabel("ELBO estimate")

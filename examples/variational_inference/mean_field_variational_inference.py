@@ -53,8 +53,8 @@ def normal_guide(initial_mean):
 fits = {}
 for start in (-3.0, 4.0):
     guide, m, s = normal_guide(start)
-    history = bbvi(model, guide, n_samples=8, epochs=1500, lr=0.02, lrd=0.999, callback_frequency=5, verbose=False)
-    final_elbo = sum(history[-40:]) / 40
+    history = bbvi(model, guide, n_samples=4, epochs=500, lr=0.04, lrd=0.996, callback_frequency=5, verbose=False)
+    final_elbo = sum(history[-20:]) / 20
     fits[start] = (m.value.item(), s.value.item(), history, final_elbo)
     print(f"start {start:+.0f}: m = {m.value.item():+.3f}, s = {s.value.item():.3f}, ELBO = -KL(q||p) = {final_elbo:.3f}")
 

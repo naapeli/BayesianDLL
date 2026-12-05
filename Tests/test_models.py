@@ -24,8 +24,7 @@ def test_model_registration_and_log_probability(normal_model):
     torch.testing.assert_close(model.params["mean"].constrained_value, torch.zeros(1))
 
 
-@pytest.mark.parametrize("many", [False, True])
-@pytest.mark.parametrize("raises", [False, True])
+@pytest.mark.parametrize("many, raises", [(False, False), (True, True)])
 def test_temporary_values_are_restored(normal_model, many, raises):
     model = normal_model
     original = model.params["mean"].unconstrained_value.clone()

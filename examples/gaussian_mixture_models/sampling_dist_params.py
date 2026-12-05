@@ -83,10 +83,10 @@ with Model() as model:
 # --------
 # Optimise to the posterior mode first, then start four chains next to it.
 
-model.find_map(lr=5e-2, epochs=400, verbose=False)
+model.find_map(lr=5e-2, epochs=200, verbose=False)
 print("Mode:", {name: [round(v, 3) for v in p.constrained_value.flatten().tolist()] for name, p in model.params.items()})
 
-result = model.sample(500, 400, n_chains=4, init_scale=0.1, seed=1, progress_bar=False)
+result = model.sample(200, 150, n_chains=2, init_scale=0.1, seed=1, chain_method="vectorized", progress_bar=False)
 print(result.summary())
 print("Divergences per chain:", result.divergences)
 print(check_diagnostics(result))

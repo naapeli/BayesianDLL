@@ -26,7 +26,7 @@ import torch
 
 from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, laplace, plate
 from BayesianDLL.Deterministic import Exp
-from BayesianDLL.Distributions import HalfNormal, Normal
+from BayesianDLL.Distributions import HalfNormal, LogNormal, Normal
 from BayesianDLL.Evaluation import Graphics, check_diagnostics, loo, sbc
 from BayesianDLL.Variational import bbvi
 
@@ -53,11 +53,11 @@ with Model() as noncentred_funnel:
 with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     centred_res = centred_funnel.sample(
-        400, 300, n_chains=4, delta=0.65, seed=0, chain_method="vectorized",
+        200, 150, n_chains=2, delta=0.65, max_depth=6, seed=0, chain_method="vectorized",
         check_convergence=False, progress_bar=False,
     )
     noncentred_res = noncentred_funnel.sample(
-        400, 300, n_chains=4, delta=0.85, seed=0, chain_method="vectorized",
+        200, 150, n_chains=2, delta=0.85, max_depth=6, seed=0, chain_method="vectorized",
         progress_bar=False,
     )
 
@@ -72,7 +72,7 @@ axes_pair[0, 0].figure.suptitle("Centred funnel: divergences in the narrow neck"
 # %%
 # 2. Rank, energy, forest, and LOO diagnostics on a regression fit
 # ----------------------------------------------------------------
-n_obs = 40
+n_obs = 30
 x_vals = torch.linspace(-1.5, 1.5, n_obs, dtype=dtype)
 y_obs = 0.8 + 1.4 * x_vals + 0.6 * torch.randn(n_obs, dtype=dtype)
 
@@ -85,19 +85,19 @@ with Model() as reg_model:
     with plate("observations", n_obs):
         ObservedParameter("y", Normal(mu, sigma), y_obs)
 
-nuts_reg = reg_model.sample(500, 300, n_chains=4, seed=1, delta=0.85, chain_method="vectorized", progress_bar=False)
+nuts_reg = reg_model.sample(250, 150, n_chains=2, seed=1, delta=0.85, max_depth=6, chain_method="vectorized", progress_bar=False)
 print("\n--- Regression NUTS diagnostics ---")
 print(check_diagnostics(nuts_reg))
 
 guide = Guide(reg_model, default_family="mean_field")
-bbvi(reg_model, guide, n_samples=4, epochs=500, lr=0.03, lrd=0.999, verbose=False)
-bbvi_reg = guide.sample(1000)
+bbvi(reg_model, guide, n_samples=4, epochs=300, lr=0.04, lrd=0.998, verbose=False)
+bbvi_reg = guide.sample(500)
 
-lap_reg = laplace(reg_model, epochs=250, lr=0.05)
-lap_draws = lap_reg.sample(1000)
+lap_reg = laplace(reg_model, epochs=150, lr=0.05)
+lap_draws = lap_reg.sample(500)
 
 loo_reg = loo(nuts_reg, pointwise=True)
-pred_reg = reg_model.posterior_predicative(nuts_reg, n_samples=60, samples_per_step=10, progress_bar=False)
+pred_reg = reg_model.posterior_predicative(nuts_reg, n_samples=40, samples_per_step=5, progress_bar=False)
 
 axes_rank = Graphics.plot_rank(nuts_reg, kind="hist", bins=16)
 axes_rank[0].figure.suptitle("Rank histograms across chains")
@@ -118,25 +118,26 @@ fig_loo.suptitle("PSIS-LOO Pareto k and LOO-PIT calibration")
 # %%
 # 3. Simulation-Based Calibration (SBC)
 # -------------------------------------
-# Generate 40 synthetic datasets from the prior predictive distribution, fit
+# Generate 20 synthetic datasets from the prior predictive distribution, fit
 # each one with NUTS, and tally the rank of each true prior draw within the
 # thinned posterior draws. Flat histograms and ECDF differences inside the
 # confidence bands confirm that the sampler and model are calibrated.
 with Model() as sbc_model:
     mu = RandomParameter("mu", Normal(0.0, 2.0))
-    sigma = RandomParameter("sigma", HalfNormal(1.5))
-    with plate("data", 25):
-        ObservedParameter("y", Normal(mu, sigma), torch.zeros(25, dtype=dtype))
+    sigma = RandomParameter("sigma", LogNormal(0.0, 0.35))
+    with plate("data", 20):
+        ObservedParameter("y", Normal(mu, sigma), torch.zeros(20, dtype=dtype))
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     sbc_res = sbc(
         sbc_model,
-        n_simulations=40,
-        n_samples=120,
-        warmup=120,
+        n_simulations=20,
+        n_samples=60,
+        warmup=60,
         n_chains=2,
         thin=2,
+        max_depth=6,
         seed=2,
         chain_method="vectorized",
         show_progress=False,
@@ -146,8 +147,8 @@ print("\n--- Simulation-Based Calibration summary ---")
 print(sbc_res)
 print(sbc_res.summary().to_string())
 
-axes_sbc_hist = Graphics.plot_sbc(sbc_res, kind="hist", bins=10)
-axes_sbc_hist[0].figure.suptitle("SBC rank histograms (40 simulations)")
+axes_sbc_hist = Graphics.plot_sbc(sbc_res, kind="hist", bins=8)
+axes_sbc_hist[0].figure.suptitle("SBC rank histograms (20 simulations)")
 
 axes_sbc_ecdf = Graphics.plot_sbc(sbc_res, kind="ecdf_diff")
 axes_sbc_ecdf[0].figure.suptitle("SBC rank ECDF differences")

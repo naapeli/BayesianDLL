@@ -18,7 +18,7 @@ and predicting at new inputs simply evaluates the basis there.
 
 ``LatentGP(..., n_basis=m, boundary_factor=c_b)`` builds this approximation
 with ``L = c_b S`` for the half-range ``S`` of the inputs. Here it models the
-log rate of 2000 Poisson counts.
+log rate of 1200 Poisson counts.
 """
 
 import math
@@ -40,7 +40,7 @@ def true_log_rate(t):
     return 1.0 + 0.8 * torch.sin(0.9 * t) + 0.4 * torch.cos(2.3 * t)
 
 
-n = 2000
+n = 1200
 t = torch.sort(torch.rand(n, dtype=torch.float64) * 20.0).values
 counts = torch.poisson(torch.exp(true_log_rate(t)))
 
@@ -132,7 +132,7 @@ for label, current in (("Hilbert space, m = 30", model), ("dense", dense_model))
 # --------
 
 start = time.perf_counter()
-trace = model.sample(400, 400, n_chains=4, chain_method="vectorized", max_depth=6, init_scale=0.1, seed=0, progress_bar=False)
+trace = model.sample(150, 150, n_chains=2, chain_method="vectorized", max_depth=5, init_scale=0.1, seed=0, progress_bar=False)
 elapsed = time.perf_counter() - start
 summary = trace.summary()
 print(summary.loc[["log_lengthscale[0]", "log_variance[0]", "intercept[0]"], ["mean", "sd", "ess_bulk", "r_hat"]])
@@ -159,6 +159,6 @@ ax.fill_between(grid, lower, upper, color="tab:blue", alpha=0.3, label="90% band
 ax.plot(grid, median, color="tab:blue", label="posterior median rate")
 ax.plot(grid, torch.exp(true_log_rate(grid)), "k--", linewidth=1, label="true rate")
 ax.axvspan(20.0, 24.0, color="0.92", zorder=0)
-ax.set(xlabel="t", ylabel="count", title="Poisson rate with a Hilbert-space GP (2000 observations, 30 basis functions)")
+ax.set(xlabel="t", ylabel="count", title="Poisson rate with a Hilbert-space GP (1200 observations, 30 basis functions)")
 ax.legend(loc="upper left", fontsize="small", ncol=2)
 plt.show()

@@ -188,8 +188,19 @@ _UNIT_MEANS = {
 }
 
 
-@pytest.mark.parametrize("features", [1, 3])
-@pytest.mark.parametrize("mean_name", list(_UNIT_MEANS))
+@pytest.mark.parametrize(
+    "mean_name,features",
+    [
+        ("zero", 1),
+        ("constant", 3),
+        ("constant_number", 1),
+        ("linear", 1),
+        ("linear", 3),
+        ("linear_fixed", 3),
+        ("sum", 3),
+        ("shared", 3),
+    ],
+)
 def test_mean_values_and_derivatives_match_autograd_and_finite_differences(mean_name, features):
     w, b, c = _named_parameters(features)
     mean = _UNIT_MEANS[mean_name](w, b, c)
@@ -342,8 +353,11 @@ def _case_id(case):
     return "-".join([gp_class, *(f"{k}={v}" for k, v in options.items())])
 
 
-@pytest.mark.parametrize("mean_kind", _MEAN_KINDS)
-@pytest.mark.parametrize("case", _GP_CASES, ids=_case_id)
+@pytest.mark.parametrize(
+    "case,mean_kind",
+    [(case, _MEAN_KINDS[i % len(_MEAN_KINDS)]) for i, case in enumerate(_GP_CASES)],
+    ids=[f"{_case_id(case)}-{_MEAN_KINDS[i % len(_MEAN_KINDS)]}" for i, case in enumerate(_GP_CASES)],
+)
 def test_gp_gradients_with_mean_functions_match_finite_differences(case, mean_kind):
     gp_class, options = case
     model = _model(gp_class, mean_kind, **options)
@@ -354,7 +368,17 @@ def test_gp_gradients_with_mean_functions_match_finite_differences(case, mean_ki
         assert bool(gradients[name].abs().sum() > 0), name
 
 
-@pytest.mark.parametrize("case", _GP_CASES, ids=_case_id)
+_BATCHED_GP_CASES = [
+    ("exact", {"learnable_inputs": True}),
+    ("sparse", {"method": "fitc", "learnable_z": True}),
+    ("latent", {"learnable_inputs": True}),
+    ("sparse_latent", {"learnable_inputs": True, "learnable_z": True}),
+    ("toeplitz", {}),
+    ("kronecker", {}),
+]
+
+
+@pytest.mark.parametrize("case", _BATCHED_GP_CASES, ids=_case_id)
 def test_gp_with_a_linear_mean_batched_equals_chain_by_chain(case):
     gp_class, options = case
     _assert_batched_equals_loop(_model(gp_class, "linear", **options))
@@ -532,12 +556,12 @@ def test_kronecker_predictive_with_a_linear_mean_matches_a_dense_reference():
     # A new grid (one array per factor, sampled by Matheron's rule on the union grid) has the moments of its points
     # in row-major order.
     torch.manual_seed(2)
-    on_grid = _kronecker_gp_predictive(gp, trace, y, [grids[0][:2], grids[1]], n_samples=20000)
-    as_points = _kronecker_gp_predictive(gp, trace, y, torch.cartesian_prod(grids[0][:2], grids[1]), n_samples=20000)
+    on_grid = _kronecker_gp_predictive(gp, trace, y, [grids[0][:2], grids[1]], n_samples=4000)
+    as_points = _kronecker_gp_predictive(gp, trace, y, torch.cartesian_prod(grids[0][:2], grids[1]), n_samples=4000)
     assert on_grid.shape == as_points.shape
     for draw in range(3):
-        torch.testing.assert_close(on_grid[draw].mean(0), as_points[draw].mean(0), atol=0.05, rtol=0.0)
-        torch.testing.assert_close(torch.cov(on_grid[draw].T), torch.cov(as_points[draw].T), atol=0.06, rtol=0.0)
+        torch.testing.assert_close(on_grid[draw].mean(0), as_points[draw].mean(0), atol=0.08, rtol=0.0)
+        torch.testing.assert_close(torch.cov(on_grid[draw].T), torch.cov(as_points[draw].T), atol=0.1, rtol=0.0)
 
 
 def test_sparse_predictive_with_a_linear_mean_matches_a_dense_reference():

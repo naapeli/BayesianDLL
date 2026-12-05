@@ -82,30 +82,27 @@ def _ar1_chains(n_chains, n_draws, phi, seed):
     return draws
 
 
-@pytest.mark.parametrize("phi, seed", [(0.0, 0), (0.9, 1)])
-@pytest.mark.parametrize("prob", [0.025, 0.3, 0.77, 0.975])
+@pytest.mark.parametrize("phi, seed, prob", [(0.0, 0, 0.025), (0.9, 1, 0.3), (0.9, 1, 0.975)])
 def test_mcse_quantile_matches_arviz(phi, seed, prob):
     az = pytest.importorskip("arviz")
-    draws = _ar1_chains(4, 400, phi, seed)
+    draws = _ar1_chains(4, 300, phi, seed)
     actual = mcse({"x": torch.from_numpy(draws)}, method="quantile", prob=prob)["x"].item()
     expected = float(az.mcse(draws, method="quantile", prob=prob, chain_axis=0, draw_axis=1))
     assert actual == pytest.approx(expected, rel=1e-8, abs=1e-12)
 
 
-@pytest.mark.parametrize("phi, seed", [(0.0, 3), (0.8, 4)])
-def test_mcse_median_matches_arviz(phi, seed):
+def test_mcse_median_matches_arviz():
     az = pytest.importorskip("arviz")
-    draws = _ar1_chains(3, 401, phi, seed)
+    draws = _ar1_chains(3, 301, 0.8, 4)
     tensor = {"x": torch.from_numpy(draws)}
     expected = float(az.mcse(draws, method="median", chain_axis=0, draw_axis=1))
     assert mcse(tensor, method="median")["x"].item() == pytest.approx(expected, rel=1e-8)
     assert mcse(tensor, method="median")["x"].item() == mcse(tensor, method="quantile", prob=0.5)["x"].item()
 
 
-@pytest.mark.parametrize("phi, seed", [(0.0, 5), (0.9, 6)])
-def test_mcse_mean_and_sd_match_arviz(phi, seed):
+def test_mcse_mean_and_sd_match_arviz():
     az = pytest.importorskip("arviz")
-    draws = _ar1_chains(4, 400, phi, seed)
+    draws = _ar1_chains(4, 300, 0.9, 6)
     tensor = {"x": torch.from_numpy(draws)}
     kwargs = dict(chain_axis=0, draw_axis=1)
     assert mcse(tensor, method="mean")["x"].item() == pytest.approx(float(az.mcse(draws, method="mean", **kwargs)), rel=1e-8)

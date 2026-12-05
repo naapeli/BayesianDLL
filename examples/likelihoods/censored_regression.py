@@ -32,7 +32,7 @@ from BayesianDLL.Evaluation import check_diagnostics
 
 torch.manual_seed(5)
 
-n_obs = 300
+n_obs = 200
 alpha_true, beta_true, sigma_true = -1.0, 1.5, 1.2
 limit = 0.0
 x = 3.0 * torch.rand(n_obs, dtype=torch.float64)
@@ -69,7 +69,7 @@ def build(censoring):
 fits = {}
 for label, censoring in (("censored", True), ("naive", False)):
     start = time.perf_counter()
-    fits[label] = build(censoring).sample(300, 250, n_chains=4, seed=2, progress_bar=False, chain_method="vectorized")
+    fits[label] = build(censoring).sample(150, 150, n_chains=2, seed=2, progress_bar=False, chain_method="vectorized")
     elapsed = time.perf_counter() - start
     summary = fits[label].summary()
     print(f"\n{label} model")

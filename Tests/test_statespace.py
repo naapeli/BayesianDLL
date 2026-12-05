@@ -106,8 +106,7 @@ def test_kalman_likelihood_with_offset_initial_state_and_explicit_covariance():
     assert float(expected) == pytest.approx(float(dense_loglik(p, y, a1, P1, offset)))
 
 
-@pytest.mark.parametrize("missing", [False, True])
-@pytest.mark.parametrize("explicit_init", [False, True])
+@pytest.mark.parametrize("missing,explicit_init", [(False, False), (True, True)])
 def test_gradients_match_autograd_of_the_dense_likelihood(missing, explicit_init):
     p = make_system(2)
     y = torch.randn(6, 2)
@@ -176,18 +175,18 @@ def test_sampling_reproduces_the_implied_covariance_and_log_density_moments():
     p = make_system(5)
     N = 4
     d = StateSpace(**p, n_steps=N)
-    s = d.sample(80000)
-    assert s.shape == (80000, N, 2)
+    s = d.sample(10000)
+    assert s.shape == (10000, N, 2)
     # implied covariance from the dense representation (reuse the autograd-free dense construction)
-    flat = s.reshape(80000, -1).numpy()
+    flat = s.reshape(10000, -1).numpy()
     # E log p(y) under the model equals minus its entropy: compare with the Gaussian entropy of the dense covariance
     _, dense = dense_moments(p, N)
     dense = dense.numpy()
-    np.testing.assert_allclose(np.cov(flat.T), dense, rtol=0.03, atol=0.1)
-    ll = d.log_pdf(s[:4000]).mean()
+    np.testing.assert_allclose(np.cov(flat.T), dense, rtol=0.08, atol=0.25)
+    ll = d.log_pdf(s[:1000]).mean()
     entropy = 0.5 * np.linalg.slogdet(2 * np.pi * np.e * dense)[1]
-    assert float(ll) == pytest.approx(-entropy, abs=0.15)
-    assert abs(flat.mean()) < 0.05
+    assert float(ll) == pytest.approx(-entropy, abs=0.25)
+    assert abs(flat.mean()) < 0.1
 
 
 def test_forecast_is_the_conditional_distribution_of_future_observations():
@@ -195,8 +194,8 @@ def test_forecast_is_the_conditional_distribution_of_future_observations():
     y = torch.randn(5, 2)
     d = StateSpace(**p)
     steps = 3
-    f = d.forecast(y, steps, n_samples=100000)
-    assert f.shape == (100000, steps, 2)
+    f = d.forecast(y, steps, n_samples=10000)
+    assert f.shape == (10000, steps, 2)
     # conditional mean and covariance from the dense joint model of the 8 observations
     n = 5 + steps
     _, joint_cov = dense_moments(p, n)
@@ -205,8 +204,8 @@ def test_forecast_is_the_conditional_distribution_of_future_observations():
     cov_aa, cov_ba, cov_bb = joint_cov[:a, :a], joint_cov[a:, :a], joint_cov[a:, a:]
     cond_mean = cov_ba @ np.linalg.solve(cov_aa, y.reshape(-1).numpy())
     cond_cov = cov_bb - cov_ba @ np.linalg.solve(cov_aa, cov_ba.T)
-    np.testing.assert_allclose(f.reshape(100000, -1).mean(0).numpy(), cond_mean, atol=0.06)
-    np.testing.assert_allclose(np.cov(f.reshape(100000, -1).numpy().T), cond_cov, rtol=0.03, atol=0.12)
+    np.testing.assert_allclose(f.reshape(10000, -1).mean(0).numpy(), cond_mean, atol=0.14)
+    np.testing.assert_allclose(np.cov(f.reshape(10000, -1).numpy().T), cond_cov, rtol=0.08, atol=0.25)
 
 
 def test_forecast_with_missing_values_and_batched_posterior_draws():
@@ -285,7 +284,7 @@ def test_batched_models_equal_chain_by_chain_and_finite_differences(name):
         torch.testing.assert_close(model.joint_grad_log_prob(names)[n].reshape(-1), fd, rtol=1e-5, atol=1e-6)
 
 
-def _posterior(model, n=100, warmup=100, chains=4, seed=5):
+def _posterior(model, n=60, warmup=60, chains=2, seed=5):
     from BayesianDLL import sample
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")

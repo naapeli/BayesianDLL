@@ -39,14 +39,14 @@ from BayesianDLL.Evaluation import check_diagnostics
 
 
 torch.manual_seed(14)
-sample_opts = dict(n_samples=350, warmup_length=300, n_chains=4, delta=0.9,
+sample_opts = dict(n_samples=100, warmup_length=100, n_chains=2, delta=0.85, max_depth=5,
                    chain_method="vectorized", progress_bar=False)
 
 
 # %%
 # 1. Circular regression with VonMises
 # ------------------------------------
-n_vm = 120
+n_vm = 60
 x_vm = torch.linspace(-1.0, 1.0, n_vm, dtype=torch.float64)
 vm_alpha_true, vm_beta_true, vm_kappa_true = 0.5, 1.1, 7.0
 y_vm = VonMises(vm_alpha_true + vm_beta_true * x_vm, vm_kappa_true).sample(1)[0]
@@ -60,7 +60,7 @@ with Model() as vm_model:
     with plate("obs", x_d):
         ObservedParameter("y", VonMises(mu, kappa), y_vm)
 
-vm_model.find_map(lr=0.05, epochs=250, verbose=False)
+vm_model.find_map(lr=0.05, epochs=150, verbose=False)
 vm_res = vm_model.sample(seed=1, init_scale=0.1, **sample_opts)
 print("VonMises:", check_diagnostics(vm_res))
 print(f"  alpha={vm_res['alpha'].mean():.2f} (true {vm_alpha_true}), "
@@ -71,7 +71,7 @@ print(f"  alpha={vm_res['alpha'].mean():.2f} (true {vm_alpha_true}), "
 # %%
 # 2. Ordinal probit regression with OrderedProbit
 # -----------------------------------------------
-n_op = 250
+n_op = 80
 x1_op = torch.randn(n_op, dtype=torch.float64)
 x2_op = torch.bernoulli(torch.full((n_op,), 0.5, dtype=torch.float64))
 X_op = torch.stack([x1_op, x2_op], dim=1)
@@ -95,7 +95,7 @@ print(f"  beta={op_res['beta'].flatten(0, 1).mean(0).tolist()} (true {op_beta_tr
 # %%
 # 3. Extreme-value regression with Gumbel
 # ---------------------------------------
-n_gb = 120
+n_gb = 60
 x_gb = torch.linspace(-1.5, 1.5, n_gb, dtype=torch.float64)
 gb_a_true, gb_b_true, gb_scale_true = 3.0, 1.2, 0.8
 y_gb = Gumbel(gb_a_true + gb_b_true * x_gb, gb_scale_true).sample(1)[0]
@@ -119,16 +119,16 @@ print(f"  a={gb_res['a'].mean():.2f} (true {gb_a_true}), "
 # %%
 # 4. Robust bivariate regression with MultivariateStudentT
 # --------------------------------------------------------
-n_mst = 90
+n_mst = 60
 x_mst = torch.linspace(-2.0, 2.0, n_mst, dtype=torch.float64)
 mst_a_true = torch.tensor([1.0, -0.5], dtype=torch.float64)
 mst_b_true = torch.tensor([[1.3, 0.8]], dtype=torch.float64)
 true_cov = torch.tensor([[0.16, 0.12], [0.12, 0.25]], dtype=torch.float64)
 y_mst = mst_a_true + x_mst.unsqueeze(-1) @ mst_b_true + torch.randn(n_mst, 2, dtype=torch.float64) @ torch.linalg.cholesky(true_cov).T
-# Inject 7 severe bivariate outliers
-outlier_idx = torch.tensor([5, 18, 31, 45, 58, 72, 84])
+# Inject 5 severe bivariate outliers
+outlier_idx = torch.tensor([4, 15, 28, 41, 54])
 y_mst[outlier_idx] += torch.tensor([[-4.5, 4.0], [3.5, -4.5], [-4.0, 3.5], [4.5, -3.5],
-                                    [-3.5, 4.5], [4.0, -4.0], [-4.5, 4.5]], dtype=torch.float64)
+                                    [-3.5, 4.5]], dtype=torch.float64)
 
 
 def build_mv_model(robust: bool):

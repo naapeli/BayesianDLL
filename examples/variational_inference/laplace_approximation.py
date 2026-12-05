@@ -54,7 +54,7 @@ with Model() as coin_model:
     with plate("flips", n):
         ObservedParameter("y", Bernoulli(p), flips)
 
-coin_laplace = laplace(coin_model, epochs=300, lr=0.05)
+coin_laplace = laplace(coin_model, epochs=150, lr=0.05)
 exact_log_evidence = (
     math.lgamma(a + k) + math.lgamma(b + n - k) - math.lgamma(a + b + n)
     - (math.lgamma(a) + math.lgamma(b) - math.lgamma(a + b))
@@ -85,7 +85,7 @@ with Model() as logistic_model:
         logits = intercept + slope * x_data
         ObservedParameter("y", Bernoulli(logits=logits), labels)
 
-logistic_laplace = laplace(logistic_model, epochs=500, lr=0.05)
+logistic_laplace = laplace(logistic_model, epochs=200, lr=0.05)
 logistic_mf = laplace(logistic_model, epochs=0, family="mean_field")
 logistic_ggn = laplace(logistic_model, epochs=0, hessian="ggn")
 print("Full-rank Laplace sd:    ", logistic_laplace.cov.diagonal().sqrt().tolist())
@@ -94,13 +94,13 @@ print("Gauss-Newton Laplace sd: ", logistic_ggn.cov.diagonal().sqrt().tolist())
 
 # Because LaplaceApproximation is a BaseGuide, it can also be refined with bbvi:
 logistic_refined = laplace(logistic_model, epochs=0)
-elbo_before = elbo(logistic_model, logistic_refined, n_samples=128)[0].item()
-bbvi(logistic_model, logistic_refined, n_samples=8, epochs=150, lr=0.01, verbose=False)
-elbo_after = elbo(logistic_model, logistic_refined, n_samples=128)[0].item()
+elbo_before = elbo(logistic_model, logistic_refined, n_samples=64)[0].item()
+bbvi(logistic_model, logistic_refined, n_samples=4, epochs=80, lr=0.01, verbose=False)
+elbo_after = elbo(logistic_model, logistic_refined, n_samples=64)[0].item()
 print(f"ELBO before -> after BBVI refinement: {elbo_before:.3f} -> {elbo_after:.3f}")
 
-laplace_trace = logistic_laplace.sample(4000)
-nuts_trace = logistic_model.sample(n_samples=1000, warmup_length=500, n_chains=4, progress_bar=False, seed=1, delta=0.9,
+laplace_trace = logistic_laplace.sample(2000)
+nuts_trace = logistic_model.sample(n_samples=250, warmup_length=150, n_chains=2, progress_bar=False, seed=1, delta=0.85,
                                   chain_method="vectorized")
 summary = nuts_trace.summary()
 print(summary)

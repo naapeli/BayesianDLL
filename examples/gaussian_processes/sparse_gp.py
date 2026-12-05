@@ -43,7 +43,7 @@ def true_function(x):
     return torch.sin(x) + 0.3 * torch.cos(3.0 * x)
 
 
-n, m = 400, 10
+n, m = 250, 10
 x = torch.sort(torch.rand(n, dtype=torch.float64) * 10.0).values
 y = true_function(x) + 0.2 * torch.randn(n, dtype=torch.float64)
 inducing = torch.linspace(0.5, 9.5, m, dtype=torch.float64)
@@ -70,7 +70,7 @@ def build(method):
 def band(model, method):
     model.data["inputs"].set_value(grid)
     try:
-        draws = model.predict(samples_per_step=300)["f"].squeeze(0)
+        draws = model.predict(samples_per_step=120)["f"].squeeze(0)
         return torch.quantile(draws, torch.tensor([0.05, 0.5, 0.95], dtype=draws.dtype), dim=0)
     finally:
         model.data["inputs"].set_value(x)
@@ -84,7 +84,7 @@ fits = {}
 for method in ("exact", "vfe", "dtc", "fitc"):
     model, f = build(method)
     start = time.perf_counter()
-    model.find_map(lr=0.05, epochs=250, verbose=False)
+    model.find_map(lr=0.06, epochs=120, verbose=False)
     elapsed = time.perf_counter() - start
     fits[method] = (model, f)
     l_val = model.deterministic_params["lengthscale"].constrained_value.item()
@@ -131,14 +131,14 @@ plt.show()
 
 model, f = fits["vfe"]
 start = time.perf_counter()
-trace = model.sample(300, 300, n_chains=2, max_depth=5, seed=2, progress_bar=False)
+trace = model.sample(120, 120, n_chains=2, max_depth=5, seed=2, chain_method="vectorized", progress_bar=False)
 elapsed = time.perf_counter() - start
 summary = trace.summary(include_deterministic=True)
 print(summary)
 print(f"sampling: {elapsed:.1f} s, divergences: {sum(trace.divergences)}, max R-hat: {summary['r_hat'].max():.3f}")
 
 model.data["inputs"].set_value(grid)
-draws = model.posterior_predicative(trace.thin(10), samples_per_step=10, progress_bar=False)["f"].reshape(-1, grid.numel())
+draws = model.posterior_predicative(trace.thin(4), samples_per_step=5, progress_bar=False)["f"].reshape(-1, grid.numel())
 lower, median, upper = torch.quantile(draws, torch.tensor([0.05, 0.5, 0.95], dtype=draws.dtype), dim=0)
 fig, (ax, ax_hist) = plt.subplots(1, 2, figsize=(12, 4), layout="constrained", gridspec_kw={"width_ratios": [2.2, 1]})
 ax.scatter(x, y, s=3, color="0.65", label="observations")
@@ -195,14 +195,14 @@ def build_trend(learned_mean):
 fig, axes = plt.subplots(1, 2, figsize=(12, 4), sharey=True, layout="constrained")
 for ax, learned_mean in zip(axes, (False, True)):
     model, f = build_trend(learned_mean)
-    model.find_map(lr=0.05, epochs=250, verbose=False)
+    model.find_map(lr=0.06, epochs=120, verbose=False)
     title = "zero mean"
     if learned_mean:
         s_val = model.params["slope"].constrained_value.item()
         i_val = model.params["intercept"].constrained_value.item()
         title = f"LinearMean (slope {s_val:.2f}, intercept {i_val:.2f})"
     model.data["inputs"].set_value(grid_far)
-    draws = model.predict(samples_per_step=300)["f"].squeeze(0)
+    draws = model.predict(samples_per_step=120)["f"].squeeze(0)
     lower, median, upper = torch.quantile(draws, torch.tensor([0.05, 0.5, 0.95], dtype=draws.dtype), dim=0)
     ax.scatter(x, y_trend, s=3, color="0.65", label="observations")
     ax.fill_between(grid_far, lower, upper, color="tab:purple", alpha=0.3, label="90% band of f")

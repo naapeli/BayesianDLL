@@ -2,7 +2,7 @@ r"""
 Trend plus Seasonality with an Exact GP
 =======================================
 
-A seasonal signal on top of a linear trend is observed 40 times with
+A seasonal signal on top of a linear trend is observed 30 times with
 Gaussian noise. We model it as ``y = f(x) + ε`` with a periodic
 Gaussian-process prior on ``f`` and a learned linear mean function:
 
@@ -37,7 +37,7 @@ def true_function(x):
     return 0.6 * (x - 2.0) + torch.sin(2 * torch.pi * x) + 0.4 * torch.cos(4 * torch.pi * x)
 
 
-x = torch.sort(torch.rand(40, dtype=torch.float64) * 4.0).values
+x = torch.sort(torch.rand(30, dtype=torch.float64) * 4.0).values
 y = true_function(x) + 0.3 * torch.randn_like(x)
 
 # %%
@@ -75,11 +75,12 @@ with Model() as model:
 # also repeats every two, so a period near 2 (with a shorter lengthscale) is a
 # second, much less probable mode. A chain that starts there stays there, and
 # the chains then disagree (R-hat far above 1). We therefore move the model to
-# its MAP first and start the four chains close to it.
+# its MAP first and start the chains close to it.
 
-model.find_map(lr=0.05, epochs=300, verbose=False)
+model.find_map(lr=0.06, epochs=120, verbose=False)
 start = time.perf_counter()
-trace = model.sample(500, 300, n_chains=4, init_scale=0.1, seed=0, progress_bar=False)
+trace = model.sample(120, 100, n_chains=2, init_scale=0.1, max_depth=5, seed=0,
+                     chain_method="vectorized", progress_bar=False)
 elapsed = time.perf_counter() - start
 summary = trace.summary(include_deterministic=True)
 print(summary)
@@ -95,7 +96,7 @@ print(f"sampling: {elapsed:.1f} s, divergences: {sum(trace.divergences)}, max R-
 
 grid = torch.linspace(-0.2, 5.5, 240, dtype=torch.float64)
 inputs.set_value(grid)
-draws = model.posterior_predicative(trace.thin(10), samples_per_step=5, progress_bar=False)["f"].reshape(-1, grid.numel())
+draws = model.posterior_predicative(trace.thin(4), samples_per_step=3, progress_bar=False)["f"].reshape(-1, grid.numel())
 lower, median, upper = torch.quantile(draws, torch.tensor([0.05, 0.5, 0.95], dtype=draws.dtype), dim=0)
 
 fig = plt.figure(figsize=(12, 5), layout="constrained")

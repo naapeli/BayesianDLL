@@ -92,12 +92,12 @@ histories, traces, seconds = {}, {}, {}
 for label, guide in (("mean-field", mean_field), ("structured", structured)):
     torch.manual_seed(1)
     start = time.perf_counter()
-    histories[label] = bbvi(model, guide, n_samples=2, epochs=2500, lr=0.02, lrd=0.999, callback_frequency=5, verbose=False)
+    histories[label] = bbvi(model, guide, n_samples=2, epochs=900, lr=0.03, lrd=0.998, callback_frequency=5, verbose=False)
     seconds[label] = time.perf_counter() - start
-    traces[label] = guide.sample(2000)
-    print(f"{label:>10}: {seconds[label]:4.1f} s, final ELBO {sum(histories[label][-100:]) / 100:.2f}")
+    traces[label] = guide.sample(800)
+    print(f"{label:>10}: {seconds[label]:4.1f} s, final ELBO {sum(histories[label][-50:]) / 50:.2f}")
 
-traces["NUTS"] = non_centered.sample(n_samples=300, warmup_length=300, n_chains=4, progress_bar=False, seed=0, delta=0.9,
+traces["NUTS"] = non_centered.sample(n_samples=150, warmup_length=150, n_chains=2, progress_bar=False, seed=0, delta=0.85,
                                      chain_method="vectorized")
 print(f"NUTS (non-centered): {sum(traces['NUTS'].divergences)} divergences")
 for label, trace in traces.items():
@@ -152,7 +152,7 @@ plt.show()
 # object. Inside a structured group where latents depend on each other,
 # moments are estimated by Monte Carlo from exact ancestral draws.
 
-m = structured.moments("constrained", n_samples=2000)
+m = structured.moments("constrained", n_samples=800)
 print(f"estimated: {m.estimated}, n = {m.n_samples}")
 print(f"E[tau] = {m.mean('tau').item():.2f} +- {m.standard_error['tau'].item():.2f}")
 print(f"E[mu] = {m.mean('mu').item():.2f}, var(mu) = {m.variance('mu').item():.2f}")

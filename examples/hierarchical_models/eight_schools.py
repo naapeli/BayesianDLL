@@ -67,7 +67,8 @@ def non_centered_model():
 
 nc_model, nc_theta_name = non_centered_model()
 theta_names = {"centered": "theta", "non-centered": nc_theta_name}
-settings = dict(n_samples=500, warmup_length=500, n_chains=4, progress_bar=False, seed=2, delta=0.9)
+settings = dict(n_samples=150, warmup_length=150, n_chains=2, progress_bar=False, seed=2, delta=0.85, max_depth=5,
+                chain_method="vectorized")
 results = {
     "centered": centered_model().sample(**settings),
     "non-centered": nc_model.sample(**settings),

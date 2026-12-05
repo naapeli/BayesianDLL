@@ -38,7 +38,7 @@ with Model() as model:
     with plate("waits", n_obs):
         ObservedParameter("waits", Exponential(rate), waits)
 
-result = model.sample(1000, 500, n_chains=4, seed=0, delta=0.85, progress_bar=False)
+result = model.sample(300, 200, n_chains=2, seed=0, delta=0.85, chain_method="vectorized", progress_bar=False)
 print(summary(result, include_deterministic=True).to_string())
 print(f"true rate {rate_true}, divergent transitions {sum(result.divergences)}")
 
