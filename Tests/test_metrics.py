@@ -230,12 +230,13 @@ def test_nuts_leaves_correlated_gaussian_invariant(metric):
     covariance = correlated_gaussian(3)
     log_target, gradient = gaussian_target(covariance)
     sampler = NUTS(log_target, gradient, lambda x: x, metric=metric, max_depth=6)
-    sampler.set_warmup_length(100)
+    warmup, draws = 200, 500
+    sampler.set_warmup_length(warmup)
     theta = torch.zeros(3, dtype=DTYPE)
     stored = []
-    for i in range(100 + 220):
-        theta = sampler.step(theta, warmup=i < 100)[0]
-        if i >= 100:
+    for i in range(warmup + draws):
+        theta = sampler.step(theta, warmup=i < warmup)[0]
+        if i >= warmup:
             stored.append(theta)
     assert sampler.inv_metric is not None
     check_moments(torch.stack(stored), covariance)

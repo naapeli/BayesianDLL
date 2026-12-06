@@ -332,14 +332,15 @@ def test_dense_metric_learns_correlation_and_beats_diagonal():
     for metric in ("diag", "dense"):
         torch.manual_seed(0)
         sampler = NUTS(lambda x: -0.5 * x @ precision @ x, lambda x: -(precision @ x), lambda x: x, metric=metric)
-        sampler.set_warmup_length(150)
+        warmup, draws = 250, 400
+        sampler.set_warmup_length(warmup)
         theta = torch.zeros(2, dtype=torch.float64)
-        draws = []
-        for i in range(400):
-            theta, _, _, _ = sampler.step(theta, warmup=i < 150)
-            if i >= 150:
-                draws.append(theta)
-        draws = torch.stack(draws)
+        samples = []
+        for i in range(warmup + draws):
+            theta, _, _, _ = sampler.step(theta, warmup=i < warmup)
+            if i >= warmup:
+                samples.append(theta)
+        draws = torch.stack(samples)
         results[metric] = (sampler, draws, effective_sample_size({"x": draws.unsqueeze(0)}, method="bulk")["x"].min().item())
 
     dense, dense_draws, dense_ess = results["dense"]
