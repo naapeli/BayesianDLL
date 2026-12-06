@@ -32,6 +32,7 @@ import torch
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter
 from BayesianDLL.Deterministic import Exp
 from BayesianDLL.Distributions import Bernoulli, Normal
+from BayesianDLL.Evaluation import Graphics
 from BayesianDLL.GP import ConstantMean, LatentGP, RBF
 
 
@@ -76,6 +77,10 @@ def build(**options):
 
 dense_model, dense_inputs = build()
 hilbert_model, hilbert_inputs = build(n_basis=20, boundary_factor=1.5)
+
+# sphinx_gallery_thumbnail_number = 2
+Graphics.plot_model(dense_model)
+plt.show()
 
 # %%
 # Sampling

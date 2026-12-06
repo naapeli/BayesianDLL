@@ -25,7 +25,7 @@ import torch
 
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
 from BayesianDLL.Distributions import Normal, Ordered, OrderedLogistic
-from BayesianDLL.Evaluation import check_diagnostics
+from BayesianDLL.Evaluation import Graphics, check_diagnostics
 
 torch.manual_seed(3)
 
@@ -51,6 +51,10 @@ with Model() as model:
     eta = inputs @ beta
     with plate("observations", inputs):
         ObservedParameter("y", OrderedLogistic(eta, cuts), y)
+
+# sphinx_gallery_thumbnail_number = 2
+Graphics.plot_model(model)
+plt.show()
 
 start = time.perf_counter()
 result = model.sample(150, 150, n_chains=2, seed=1, progress_bar=False, chain_method="vectorized")

@@ -45,7 +45,7 @@ import torch
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
 from BayesianDLL.Deterministic import Sum
 from BayesianDLL.Distributions import HalfNormal, LKJCholesky, MultivariateNormal, Normal
-from BayesianDLL.Evaluation import check_diagnostics
+from BayesianDLL.Evaluation import Graphics, check_diagnostics
 
 
 torch.manual_seed(11)
@@ -77,6 +77,10 @@ with Model() as model:
         effects_obs = effects[group_data]  # (N, 2)
         mean = Sum("mean", effects_obs * design, dim=-1)  # alpha + beta x
         ObservedParameter("y", Normal(mean, sigma_y), y)
+
+# sphinx_gallery_thumbnail_number = 2
+Graphics.plot_model(model)
+plt.show()
 
 trace = model.sample(n_samples=200, warmup_length=150, n_chains=2, progress_bar=False, seed=0, delta=0.85,
                      chain_method="vectorized")

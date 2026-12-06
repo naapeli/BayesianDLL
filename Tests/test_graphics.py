@@ -54,6 +54,54 @@ def test_plot_model_uses_length_for_raw_tensor_plate_size():
     plt.gcf().canvas.draw()
 
 
+def test_plot_model_shows_expressions_for_deterministic_nodes():
+    from BayesianDLL import Data, Model, ObservedParameter, RandomParameter
+    from BayesianDLL.Deterministic import Exp, Linear, Sigmoid
+    from BayesianDLL.Distributions import Bernoulli, MultivariateNormal, Normal, Truncated
+
+    with Model() as model:
+        z = Data("z", torch.linspace(-1.0, 1.0, 5))
+        alpha = RandomParameter("alpha", Normal(0.0, 2.5))
+        beta = RandomParameter("beta", Truncated(Normal(0.0, 1.0), low=0.0))
+        w = RandomParameter("w", MultivariateNormal(torch.zeros(2), covariance=torch.eye(2)))
+        logits = z * beta + alpha
+        scaled = (alpha + beta) * 2
+        negated = -beta
+        diff = alpha - (beta + 1.0)
+        p = Sigmoid("p", logits)
+        s = Exp("s", negated)
+        lin = Linear("lin", z, beta, alpha)
+        ObservedParameter("y", Bernoulli(logits=logits), torch.zeros(5))
+        _ = (w, scaled, diff, p, s, lin)
+
+    ax = plot_model(model)
+    labels = {text.get_text() for text in ax.texts}
+    assert "alpha\n~\nNormal(0, 2.5)" in labels
+    assert "beta\n~\nTruncated(Normal(0, 1),\nlow=0)" in labels
+    assert "w\n~\nMultivariateNormal([0, 0],\nTensor(2×2))" in labels
+    assert "y\n~\nBernoulli(logits=z * beta + alpha)" in labels
+    assert "z * beta\nDeterministic" in labels
+    assert "z * beta + alpha\nDeterministic" in labels
+    assert "(alpha + beta) * 2\nDeterministic" in labels
+    assert "-beta\nDeterministic" in labels
+    assert "alpha - (beta + 1)\nDeterministic" in labels
+    assert "p\n=\nsigmoid(z * beta + alpha)" in labels
+    assert "s\n=\nexp(-beta)" in labels
+    assert "lin\n=\nz * beta + alpha" in labels
+    assert not any("_mul_" in label or "_add_" in label or "_sub_" in label for label in labels)
+    assert not any("<bound method" in label for label in labels)
+    plt.gcf().canvas.draw()
+
+    ax_compact = plot_model(model, show_distributions=False)
+    compact_labels = {text.get_text() for text in ax_compact.texts}
+    assert "z * beta" in compact_labels
+    assert "z * beta + alpha" in compact_labels
+    assert "p" in compact_labels
+    assert "lin" in compact_labels
+    assert "alpha" in compact_labels
+    plt.gcf().canvas.draw()
+
+
 @pytest.mark.parametrize("method", ["hist", "kde"])
 def test_plot_posterior_draws_density_and_trace(method):
     result = SamplingResult({"x": torch.randn(2, 40, 1)}, [], [], [])

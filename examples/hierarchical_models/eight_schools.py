@@ -38,7 +38,7 @@ import torch
 
 from BayesianDLL import Model, ObservedParameter, RandomParameter
 from BayesianDLL.Distributions import HalfCauchy, Normal
-from BayesianDLL.Evaluation import check_diagnostics
+from BayesianDLL.Evaluation import Graphics, check_diagnostics
 
 
 y = torch.tensor([28.0, 8.0, -3.0, 7.0, -1.0, 1.0, 18.0, 12.0], dtype=torch.float64)
@@ -65,12 +65,25 @@ def non_centered_model():
     return model, theta.name
 
 
+# %%
+# Centered vs. non-centered model graphs
+# --------------------------------------
+# sphinx_gallery_thumbnail_number = 2
+c_model = centered_model()
 nc_model, nc_theta_name = non_centered_model()
+
+fig, axes = plt.subplots(1, 2, figsize=(13, 5.5), layout="constrained")
+Graphics.plot_model(c_model, ax=axes[0])
+axes[0].set_title("Centered parameterization", fontfamily="serif")
+Graphics.plot_model(nc_model, ax=axes[1])
+axes[1].set_title("Non-centered parameterization", fontfamily="serif")
+plt.show()
+
 theta_names = {"centered": "theta", "non-centered": nc_theta_name}
 settings = dict(n_samples=150, warmup_length=150, n_chains=2, progress_bar=False, seed=2, delta=0.85, max_depth=5,
                 chain_method="vectorized")
 results = {
-    "centered": centered_model().sample(**settings),
+    "centered": c_model.sample(**settings),
     "non-centered": nc_model.sample(**settings),
 }
 

@@ -29,18 +29,18 @@ import torch
 from BayesianDLL import Model, ObservedParameter, RandomParameter
 from BayesianDLL.Deterministic import Exp, StationaryAR
 from BayesianDLL.Distributions import Beta, HalfNormal, Normal
-from BayesianDLL.Evaluation import check_diagnostics, summary
+from BayesianDLL.Evaluation import Graphics, check_diagnostics, summary
 from BayesianDLL.TimeSeries import AR
 
 
-torch.manual_seed(21)
+torch.manual_seed(2)
 dtype = torch.float64
 
 # %%
 # Simulated log-returns with volatility clustering
 # ------------------------------------------------
-n_steps = 45
-mu_true, phi_true, sigma_true = -0.8, 0.85, 0.35
+n_steps = 120
+mu_true, phi_true, sigma_true = -0.5, 0.94, 0.45
 h_true = AR(torch.tensor([phi_true], dtype=dtype), sigma_true, mu=mu_true, n_steps=n_steps).sample(1).squeeze(0)
 vol_true = torch.exp(0.5 * h_true)
 returns = vol_true * torch.randn(n_steps, dtype=dtype)
@@ -49,19 +49,23 @@ returns = vol_true * torch.randn(n_steps, dtype=dtype)
 # Hierarchical stochastic volatility model
 # ----------------------------------------
 with Model() as model:
-    mu = RandomParameter("mu", Normal(-1.0, 1.5))
-    phi_unit = RandomParameter("phi_unit", Beta(8.0, 2.0), shape=1)
-    phi = StationaryAR("phi", 0.96 * phi_unit)
-    sigma = RandomParameter("sigma", HalfNormal(0.5))
+    mu = RandomParameter("mu", Normal(-0.5, 1.5))
+    phi_unit = RandomParameter("phi_unit", Beta(10.0, 2.0), shape=1)
+    phi = StationaryAR("phi", 0.98 * phi_unit)
+    sigma = RandomParameter("sigma", HalfNormal(0.7))
 
     h_unit = RandomParameter("h_unit", AR(phi, 1.0, mu=0.0, n_steps=n_steps))
     h = mu + sigma * h_unit
     volatility = Exp("volatility", 0.5 * h)
     ObservedParameter("returns", Normal(0.0, volatility), returns)
 
+# sphinx_gallery_thumbnail_number = 2
+Graphics.plot_model(model)
+plt.show()
+
 model.find_map(lr=0.05, epochs=100, verbose=False)
 trace = model.sample(
-    120, 120, n_chains=2, init_scale=0.05, delta=0.82, max_depth=5, seed=0,
+    140, 145, n_chains=2, init_scale=0.05, delta=0.82, max_depth=5, seed=0,
     chain_method="vectorized", progress_bar=False,
 )
 diag = check_diagnostics(trace)

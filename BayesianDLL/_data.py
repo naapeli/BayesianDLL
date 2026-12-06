@@ -27,6 +27,13 @@ def _is_operand(other):
     return isinstance(other, _OperatorMixin)
 
 
+def _mark_auto(node, *, negated=False):
+    node._auto_named = True
+    if negated:
+        node._is_negation = True
+    return node
+
+
 class _OperatorMixin:
     """Operator overloading creating differentiable deterministic nodes in the active model."""
 
@@ -38,25 +45,25 @@ class _OperatorMixin:
     def __add__(self, other):
         if not _is_operand(other):
             return NotImplemented
-        return self._blocks().Add(_next_auto_name("add"), self, other)
+        return _mark_auto(self._blocks().Add(_next_auto_name("add"), self, other))
 
     def __radd__(self, other):
         if not _is_operand(other):
             return NotImplemented
-        return self._blocks().Add(_next_auto_name("add"), other, self)
+        return _mark_auto(self._blocks().Add(_next_auto_name("add"), other, self))
 
     def __sub__(self, other):
         if not _is_operand(other):
             return NotImplemented
-        return self._blocks().Subtract(_next_auto_name("sub"), self, other)
+        return _mark_auto(self._blocks().Subtract(_next_auto_name("sub"), self, other))
 
     def __rsub__(self, other):
         if not _is_operand(other):
             return NotImplemented
-        return self._blocks().Subtract(_next_auto_name("sub"), other, self)
+        return _mark_auto(self._blocks().Subtract(_next_auto_name("sub"), other, self))
 
     def __neg__(self):
-        return self._blocks().Multiply(_next_auto_name("neg"), -1, self)
+        return _mark_auto(self._blocks().Multiply(_next_auto_name("neg"), -1, self), negated=True)
 
     def __pos__(self):
         return self
@@ -64,42 +71,42 @@ class _OperatorMixin:
     def __mul__(self, other):
         if not _is_operand(other):
             return NotImplemented
-        return self._blocks().Multiply(_next_auto_name("mul"), self, other)
+        return _mark_auto(self._blocks().Multiply(_next_auto_name("mul"), self, other))
 
     def __rmul__(self, other):
         if not _is_operand(other):
             return NotImplemented
-        return self._blocks().Multiply(_next_auto_name("mul"), other, self)
+        return _mark_auto(self._blocks().Multiply(_next_auto_name("mul"), other, self))
 
     def __truediv__(self, other):
         if not _is_operand(other):
             return NotImplemented
-        return self._blocks().Divide(_next_auto_name("div"), self, other)
+        return _mark_auto(self._blocks().Divide(_next_auto_name("div"), self, other))
 
     def __rtruediv__(self, other):
         if not _is_operand(other):
             return NotImplemented
-        return self._blocks().Divide(_next_auto_name("div"), other, self)
+        return _mark_auto(self._blocks().Divide(_next_auto_name("div"), other, self))
 
     def __matmul__(self, other):
         if not _is_operand(other):
             return NotImplemented
-        return self._blocks().MatMul(_next_auto_name("matmul"), self, other)
+        return _mark_auto(self._blocks().MatMul(_next_auto_name("matmul"), self, other))
 
     def __rmatmul__(self, other):
         if not _is_operand(other):
             return NotImplemented
-        return self._blocks().MatMul(_next_auto_name("matmul"), other, self)
+        return _mark_auto(self._blocks().MatMul(_next_auto_name("matmul"), other, self))
 
     def __pow__(self, other):
         if not _is_operand(other):
             return NotImplemented
-        return self._blocks().Power(_next_auto_name("pow"), self, other)
+        return _mark_auto(self._blocks().Power(_next_auto_name("pow"), self, other))
 
     def __rpow__(self, other):
         if not _is_operand(other):
             return NotImplemented
-        return self._blocks().Power(_next_auto_name("pow"), other, self)
+        return _mark_auto(self._blocks().Power(_next_auto_name("pow"), other, self))
 
     def __getitem__(self, key):
         use_subscript = (
@@ -108,7 +115,7 @@ class _OperatorMixin:
             or key is None
             or (isinstance(key, torch.Tensor) and key.dtype == torch.bool)
         )
-        return self._blocks().Index(_next_auto_name("index"), self, key, _subscript=use_subscript)
+        return _mark_auto(self._blocks().Index(_next_auto_name("index"), self, key, _subscript=use_subscript))
 
 
 class Data(_OperatorMixin):
