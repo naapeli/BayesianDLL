@@ -88,7 +88,7 @@ class Linear(DeterministicParameter):
         Intercept :math:`b`, scalar or broadcastable.
     """
 
-    def __init__(self, name, inputs, coefficients, intercept=0.0):
+    def __init__(self, name, inputs, coefficients, intercept=0.0, dims=None):
         _require_named(inputs, "inputs")
 
         named_inputs = [inputs]
@@ -187,7 +187,7 @@ class Linear(DeterministicParameter):
                     grads[intercept.name] = cotangent
             return grads
 
-        super().__init__(name, forward, derivative, named_inputs, vjp_func=vjp)
+        super().__init__(name, forward, derivative, named_inputs, vjp_func=vjp, dims=dims)
         self.regression_inputs = inputs
         self.coefficients = coefficients
         self.intercept = intercept
@@ -295,7 +295,7 @@ class Exp(DeterministicParameter):
         Named input node.
     """
 
-    def __init__(self, name, input):
+    def __init__(self, name, input, dims=None):
         _require_named(input, "input")
 
         def forward(value):
@@ -307,7 +307,7 @@ class Exp(DeterministicParameter):
         def vjp(cotangent, value):
             return {input.name: cotangent * derivative(value)[input.name]}
 
-        super().__init__(name, forward, derivative, [input], vjp_func=vjp)
+        super().__init__(name, forward, derivative, [input], vjp_func=vjp, dims=dims)
         self.input = input
 
 
@@ -322,7 +322,7 @@ class Log(DeterministicParameter):
         Named input node with strictly positive values.
     """
 
-    def __init__(self, name, input):
+    def __init__(self, name, input, dims=None):
         _require_named(input, "input")
 
         def forward(value):
@@ -334,7 +334,7 @@ class Log(DeterministicParameter):
         def vjp(cotangent, value):
             return {input.name: cotangent * derivative(value)[input.name]}
 
-        super().__init__(name, forward, derivative, [input], vjp_func=vjp)
+        super().__init__(name, forward, derivative, [input], vjp_func=vjp, dims=dims)
         self.input = input
 
 
@@ -349,7 +349,7 @@ class Sigmoid(DeterministicParameter):
         Named input node.
     """
 
-    def __init__(self, name, input):
+    def __init__(self, name, input, dims=None):
         _require_named(input, "input")
 
         def forward(value):
@@ -362,5 +362,5 @@ class Sigmoid(DeterministicParameter):
         def vjp(cotangent, value):
             return {input.name: cotangent * derivative(value)[input.name]}
 
-        super().__init__(name, forward, derivative, [input], vjp_func=vjp)
+        super().__init__(name, forward, derivative, [input], vjp_func=vjp, dims=dims)
         self.input = input

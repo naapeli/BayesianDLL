@@ -480,10 +480,10 @@ def test_censored_regression_recovers_parameters_where_naive_fit_is_biased():
 
 
 def test_new_distributions_support_prior_and_posterior_predictive():
-    from BayesianDLL import prior_predicative
+    from BayesianDLL import prior_predictive
     with Model() as model:
         eta = RandomParameter("eta", Normal(0.0, 1.0))
         cuts = RandomParameter("cuts", Ordered(Normal(0.0, 1.5), 2), shape=2)
         ObservedParameter("y", OrderedLogistic(eta, cuts), t([0.0, 1.0, 2.0]))
-    result = prior_predicative(200, samples_per_step=1, model=model, progress_bar=False)
+    result = prior_predictive(200, samples_per_step=1, model=model, progress_bar=False)
     assert set(result["y"].unique().tolist()) <= {0.0, 1.0, 2.0}

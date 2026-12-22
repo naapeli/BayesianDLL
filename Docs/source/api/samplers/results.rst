@@ -9,7 +9,7 @@ Containers for MCMC traces, predictive draws, and sampler diagnostics.
    :members:
    :show-inheritance:
 
-.. autoclass:: PredicativeResult
+.. autoclass:: PredictiveResult
    :members:
    :show-inheritance:
 

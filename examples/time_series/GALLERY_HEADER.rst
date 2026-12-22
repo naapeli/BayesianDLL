@@ -1,5 +1,6 @@
 Time Series
 ===========
 
-Random walk, autoregressive, VAR, SARIMAX, and linear Gaussian state-space
-models fitted with exact Kalman-filter likelihoods and NUTS.
+Composable ``TimeSeries`` models (level, trend, seasonal, cycle, AR, ARMA,
+exogenous, and integrated components) together with ``StateSpace``, ``VAR``,
+``HMM``, and ``GARCH`` models fitted with NUTS.

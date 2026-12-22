@@ -150,7 +150,7 @@ print(f"sampling: {elapsed:.1f} s, mean step size {trace.sample_stats['step_size
 
 grid = torch.linspace(0.0, 24.0, 300, dtype=torch.float64)
 inputs.set_value(grid)
-rates = model.posterior_predicative(trace.thin(2), samples_per_step=1, progress_bar=False)["rate"].reshape(-1, grid.numel())
+rates = model.posterior_predictive(trace.thin(2), samples_per_step=1, progress_bar=False)["rate"].reshape(-1, grid.numel())
 lower, median, upper = torch.quantile(rates, torch.tensor([0.05, 0.5, 0.95], dtype=rates.dtype), dim=0)
 
 fig, ax = plt.subplots(figsize=(12, 4.5), layout="constrained")

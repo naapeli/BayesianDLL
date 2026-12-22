@@ -2,12 +2,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from ...Samplers._result import PredicativeResult
+from ...Samplers._result import PredictiveResult
 from .._numerics import gaussian_kde
 
 
-def plot_predicative_distribution(
-    predicative_distribution: PredicativeResult,
+def plot_predictive_distribution(
+    predictive_distribution: PredictiveResult,
     data=None,
     kind="pdf",
     method="kde",
@@ -24,10 +24,10 @@ def plot_predicative_distribution(
 
     Parameters
     ----------
-    predicative_distribution : PredicativeResult
+    predictive_distribution : PredictiveResult
         Predictive draws of shape ``(n_samples, samples_per_step, *obs_shape)``
-        per observed node, e.g. from ``posterior_predicative`` or
-        ``prior_predicative``. All its variables are drawn on the same axes.
+        per observed node, e.g. from ``posterior_predictive`` or
+        ``prior_predictive``. All its variables are drawn on the same axes.
     data : Tensor, optional
         Observed data to overlay (flattened); the same tensor is used for
         every variable.
@@ -54,20 +54,20 @@ def plot_predicative_distribution(
     if ax is None:
         _, ax = plt.subplots(layout="constrained")
 
-    for name, predicative_samples in predicative_distribution.items():
-        # predicative_samples shape: (n_parameter_samples, n_predictive_samples, *batch_shape, *event_shape)
+    for name, predictive_samples in predictive_distribution.items():
+        # predictive_samples shape: (n_parameter_samples, n_predictive_samples, *batch_shape, *event_shape)
         # We assume for now that we are plotting univariate distributions.
         # We flatten everything after the first dimension (parameter samples) to get the predictive distribution.
         
-        left_boarder = (min(data.min(), predicative_samples.min()) if data is not None else predicative_samples.min()).item()
-        right_boarder = (max(data.max(), predicative_samples.max()) if data is not None else predicative_samples.max()).item()
+        left_boarder = (min(data.min(), predictive_samples.min()) if data is not None else predictive_samples.min()).item()
+        right_boarder = (max(data.max(), predictive_samples.max()) if data is not None else predictive_samples.max()).item()
         x_grid = np.linspace(left_boarder, right_boarder, 500)
 
         values = []
 
 
-        for i in range(len(predicative_samples)):
-            samples = predicative_samples[i].detach().cpu().reshape(-1).numpy()
+        for i in range(len(predictive_samples)):
+            samples = predictive_samples[i].detach().cpu().reshape(-1).numpy()
             # calculate the pdf
             if method == "kde":
                 result = gaussian_kde(torch.from_numpy(samples), torch.from_numpy(x_grid)).numpy()
@@ -86,7 +86,7 @@ def plot_predicative_distribution(
 
         values = np.stack(values, axis=0)
         mean_values = values.mean(axis=0)
-        ax.plot(x_grid, mean_values, color="orange", linewidth=2, label="Predicative mean")
+        ax.plot(x_grid, mean_values, color="orange", linewidth=2, label="Predictive mean")
 
         if data is not None:
 

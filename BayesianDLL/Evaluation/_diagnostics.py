@@ -121,43 +121,69 @@ def check_diagnostics(
     treedepth_fraction_max: float = 0.05,
     include_deterministic: bool = False,
     warn_on_issues: bool = False,
+    *,
+    model=None,
+    n_samples: int = 1000,
+    seed: int | None = None,
 ) -> DiagnosticsResult:
-    """Run convergence and sampler health checks on a :class:`SamplingResult`.
+    r"""Run convergence and posterior quality checks on MCMC results or variational guides.
 
-    Checks rank-normalized split R-hat (:func:`gelman_rubin`), bulk and tail
-    effective sample sizes (:func:`effective_sample_size`), post-warmup
-    divergences, E-BFMI (:func:`bfmi`), and maximum tree-depth saturation.
+    * For a :class:`~BayesianDLL.Samplers.SamplingResult` (or trace dict), checks
+      rank-normalized split R-hat (:func:`gelman_rubin`), bulk and tail ESS
+      (:func:`effective_sample_size`), divergences, E-BFMI (:func:`bfmi`), and
+      max tree-depth saturation, returning a :class:`DiagnosticsResult`.
+    * For a fitted :class:`~BayesianDLL.Variational.BaseGuide` (e.g.
+      :class:`~BayesianDLL.Variational.Guide` or
+      :class:`~BayesianDLL.Variational.LaplaceApproximation`), runs PSIS-VI
+      diagnostics (Yao et al., 2018) on :math:`\log p(z, y) - \log q(z)`,
+      returning a :class:`VIDiagnosticsResult`.
 
     Parameters
     ----------
-    result : SamplingResult or dict[str, Tensor]
-        MCMC sampling output from ``Model.sample()``, or a dictionary mapping
-        parameter names to tensors of shape ``(n_chains, n_samples, *event_shape)``.
+    result : SamplingResult, dict[str, Tensor], or BaseGuide
+        MCMC sampling output, trace dictionary, or fitted variational guide.
     r_hat_max : float, default 1.01
-        Maximum acceptable rank-normalized split R-hat across all parameters.
+        (MCMC) Maximum acceptable rank-normalized split R-hat.
     ess_min : float or None, default 100.0
-        Minimum acceptable total bulk and tail effective sample size. Ignored
-        when ``None``.
+        (MCMC) Minimum acceptable total bulk and tail ESS (ignored if ``None``).
     ess_per_chain_min : float or None, optional
-        Minimum acceptable bulk and tail ESS per chain. When set, the effective
-        ESS threshold is ``max(ess_min or 0, ess_per_chain_min * n_chains)``.
+        (MCMC) Minimum acceptable bulk and tail ESS per chain. When set, the
+        threshold is ``max(ess_min or 0, ess_per_chain_min * n_chains)``.
     bfmi_min : float, default 0.3
-        Minimum acceptable E-BFMI per chain for Hamiltonian blocks.
+        (MCMC) Minimum acceptable E-BFMI per chain for Hamiltonian blocks.
     max_treedepth : int or None, default 10
-        Maximum NUTS tree depth to check for saturation. Ignored when ``None``.
+        (MCMC) NUTS tree depth checked for saturation (ignored if ``None``).
     treedepth_fraction_max : float, default 0.05
-        Maximum acceptable fraction of transitions reaching ``max_treedepth``.
+        (MCMC) Maximum acceptable fraction of transitions hitting ``max_treedepth``.
     include_deterministic : bool, default False
-        Whether to include ``result.deterministic_trace`` in R-hat and ESS checks.
+        (MCMC) Whether to include ``result.deterministic_trace`` in R-hat and ESS.
     warn_on_issues : bool, default False
-        If ``True``, emit a :class:`UserWarning` whenever ``warnings`` is non-empty.
+        If ``True``, emit a :class:`UserWarning` when ``warnings`` is non-empty.
+    model : Model, optional
+        (VI) Model to evaluate the guide against; defaults to ``result.model``.
+    n_samples : int, default 1000
+        (VI) Number of independent draws from the guide.
+    seed : int, optional
+        (VI) Random seed for reproducible draws.
 
     Returns
     -------
-    DiagnosticsResult
-        Structured diagnostic summary with ``ok``, ``warnings``, ``issues``, and
-        aggregated metric extrema.
+    DiagnosticsResult or VIDiagnosticsResult
+        Diagnostic summary with ``ok``, ``warnings``, and ``issues``.
     """
+    from ..Variational._guide import BaseGuide
+
+    if isinstance(result, BaseGuide):
+        from ._vi_diagnostics import vi_diagnostics as _check_vi
+
+        return _check_vi(
+            model,
+            result,
+            n_samples=n_samples,
+            seed=seed,
+            warn_on_issues=warn_on_issues,
+        )
+
     traces = _extract_traces(result, include_deterministic=include_deterministic)
     issues: list[str] = []
     warnings_list: list[str] = []

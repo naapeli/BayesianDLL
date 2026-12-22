@@ -6,7 +6,7 @@ import torch
 from BayesianDLL.Evaluation import (
     effective_sample_size, gelman_rubin, mcse, summary,
 )
-from BayesianDLL.Samplers import PredicativeResult, SamplingResult
+from BayesianDLL.Samplers import PredictiveResult, SamplingResult
 
 
 @pytest.fixture
@@ -155,7 +155,7 @@ def test_sampling_result_mapping(trace):
 
 def test_predictive_result_mapping():
     samples = {"data": torch.randn(2, 10, 3)}
-    result = PredicativeResult(samples)
+    result = PredictiveResult(samples)
     assert len(result) == 1
     assert list(result) == list(result.keys()) == ["data"]
     assert "data" in result and "missing" not in result

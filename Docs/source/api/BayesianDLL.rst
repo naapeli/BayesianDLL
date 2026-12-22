@@ -53,10 +53,10 @@ Inference and Model Operations
 
 .. autofunction:: point_trace
 
-.. autofunction:: prior_predicative
+.. autofunction:: prior_predictive
    :no-index:
 
-.. autofunction:: posterior_predicative
+.. autofunction:: posterior_predictive
    :no-index:
 
 .. autofunction:: sample
@@ -80,6 +80,14 @@ Inference and Model Operations
    :no-index:
 
 .. autofunction:: elbo
+   :no-index:
+
+.. autofunction:: em
+   :no-index:
+
+.. autoclass:: EMResult
+   :members:
+   :show-inheritance:
    :no-index:
 
 Packages

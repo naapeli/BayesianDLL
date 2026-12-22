@@ -3,8 +3,8 @@ Bayesian Deep Learning Library
 
 BayesianDLL is an educational PyTorch library for Bayesian probabilistic
 programming. Define models inside a ``with Model():`` block and fit them with
-MCMC, Sequential Monte Carlo, MAP, Laplace approximation, or variational
-inference.
+MCMC, Sequential Monte Carlo, MAP, Laplace approximation, variational
+inference, or EM.
 
 Packages
 --------
@@ -20,14 +20,14 @@ Top-level building blocks (``Model``, ``RandomParameter``, ``ObservedParameter``
   overloads for building model graphs.
 - **Samplers:** MCMC samplers (NUTS, Metropolis, slice, elliptical slice,
   finite Gibbs), Sequential Monte Carlo, and predictive sampling.
-- **Variational:** MAP estimation, Laplace approximation, and black-box
-  variational inference.
+- **Variational:** MAP estimation, Laplace approximation, black-box
+  variational inference, and Expectation-Maximisation (EM).
 - **GP:** Exact, latent, sparse, warped, derivative, and structured Gaussian
   processes, kernels, and mean functions.
-- **TimeSeries:** Random walk, AR, VAR, SARIMAX, and linear Gaussian
-  state-space models.
-- **Evaluation:** Convergence diagnostics, posterior summaries, SBC, model
-  comparison (PSIS-LOO, WAIC), posterior predictive checks, and plotting.
+- **TimeSeries:** Composable Gaussian time series (``TimeSeries``),
+  ``StateSpace``, ``VAR``, ``HMM``, and ``GARCH`` models.
+- **Evaluation:** Convergence and VI diagnostics, posterior summaries, SBC,
+  model comparison (PSIS-LOO, WAIC), posterior predictive checks, and plotting.
 
 Installation
 ------------

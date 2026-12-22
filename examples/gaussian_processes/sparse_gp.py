@@ -138,7 +138,7 @@ print(summary)
 print(f"sampling: {elapsed:.1f} s, divergences: {sum(trace.divergences)}, max R-hat: {summary['r_hat'].max():.3f}")
 
 model.data["inputs"].set_value(grid)
-draws = model.posterior_predicative(trace.thin(4), samples_per_step=5, progress_bar=False)["f"].reshape(-1, grid.numel())
+draws = model.posterior_predictive(trace.thin(4), samples_per_step=5, progress_bar=False)["f"].reshape(-1, grid.numel())
 lower, median, upper = torch.quantile(draws, torch.tensor([0.05, 0.5, 0.95], dtype=draws.dtype), dim=0)
 fig, (ax, ax_hist) = plt.subplots(1, 2, figsize=(12, 4), layout="constrained", gridspec_kw={"width_ratios": [2.2, 1]})
 ax.scatter(x, y, s=3, color="0.65", label="observations")

@@ -928,12 +928,12 @@ def test_derivative_exact_gp_improves_prediction_and_supports_predict():
     torch.testing.assert_close(pred.deterministic["gp"].mean(dim=(0, 1))[:, 0], y_test, atol=0.15, rtol=0.0)
     torch.testing.assert_close(pred.deterministic["gp"].mean(dim=(0, 1))[:, 1], dy_test, atol=0.5, rtol=0.0)
 
-    # NUTS sampling + posterior_predicative() + predictive(trace, ...) with full SamplingResult
+    # NUTS sampling + posterior_predictive() + predictive(trace, ...) with full SamplingResult
     dx.set_value(x_train)
     trace = degp_model.sample(10, 15, n_chains=2, max_depth=6, seed=0, progress_bar=False, chain_method="vectorized")
     draws_from_trace = d_gp.predictive(trace, y_joint, x_test, n_samples=2, include_derivatives=True)
     assert draws_from_trace.shape == (20, 2, 25, 2)
     dx.set_value(x_test)
-    pp = degp_model.posterior_predicative(trace, n_samples=6, samples_per_step=2, progress_bar=False)
+    pp = degp_model.posterior_predictive(trace, n_samples=6, samples_per_step=2, progress_bar=False)
     assert pp["y"].shape == (6, 2, 25, 2)
     assert pp.deterministic["gp"].shape == (6, 2, 25, 2)

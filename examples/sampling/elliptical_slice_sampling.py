@@ -2,31 +2,22 @@
 Elliptical Slice Sampling and Result Serialization
 ==================================================
 
-:class:`~BayesianDLL.Samplers.EllipticalSlice` (selected with
-``sampler="elliptical_slice"``) samples posteriors whose prior is a correlated
-multivariate Gaussian and whose likelihood is non-Gaussian. At every step it
-draws an auxiliary sample from the Gaussian prior, constructs an ellipse through
-the current state, and shrinks an angle bracket until the non-Gaussian
-log-likelihood exceeds a slice threshold:
+:class:`~BayesianDLL.Samplers.EllipticalSlice` (``sampler="elliptical_slice"``)
+samples models with a correlated Gaussian prior and a non-Gaussian likelihood.
+At each step it draws an auxiliary vector from the prior, forms an ellipse
+through the current state, and shrinks an angle bracket until the
+log-likelihood clears the slice threshold. It requires no gradients or
+step-size tuning and preserves strong prior correlations directly.
 
-* **Zero tuning parameters**: no step size, no leapfrog trajectory length, and
-  no gradients are needed.
-* **Exact prior invariance**: strong correlations encoded by the prior
-  covariance (such as a :class:`~BayesianDLL.TimeSeries.GaussianRandomWalk` or
-  :class:`~BayesianDLL.GP.LatentGP`) are absorbed directly into the ellipse
-  proposal.
+This example covers:
 
-Here we demonstrate:
-
-1. A :class:`~BayesianDLL.TimeSeries.GaussianRandomWalk` log-rate model with
-   non-Gaussian Poisson count observations sampled via a per-parameter
-   ``sampler="elliptical_slice"``.
+1. A :class:`~BayesianDLL.TimeSeries.TimeSeries` random-walk log-rate model
+   with Poisson counts, using per-parameter ``sampler="elliptical_slice"``.
 2. Saving and reloading a :class:`~BayesianDLL.Samplers.SamplingResult` with
    :meth:`~BayesianDLL.Samplers.SamplingResult.save` and
-   :meth:`~BayesianDLL.Samplers.SamplingResult.load`, verifying that traces,
-   summaries, and PSIS-LOO scores round-trip identically.
-3. A :class:`~BayesianDLL.GP.LatentGP` binary classification model sampled via
-   ``model.sample(..., sampler="elliptical_slice")``.
+   :meth:`~BayesianDLL.Samplers.SamplingResult.load`.
+3. A :class:`~BayesianDLL.GP.LatentGP` binary classification model sampled
+   with ``model.sample(..., sampler="elliptical_slice")``.
 """
 
 from pathlib import Path
@@ -41,15 +32,15 @@ from BayesianDLL.Distributions import Bernoulli, Poisson
 from BayesianDLL.Evaluation import check_diagnostics, loo
 from BayesianDLL.GP import LatentGP, RBF
 from BayesianDLL.Samplers import SamplingResult
-from BayesianDLL.TimeSeries import GaussianRandomWalk
+from BayesianDLL.TimeSeries import Level, TimeSeries
 
 
 torch.manual_seed(4)
 dtype = torch.float64
 
 # %%
-# 1. Gaussian random walk with Poisson observations
-# -------------------------------------------------
+# Random walk with Poisson observations
+# -------------------------------------
 T = 20
 t = torch.arange(T, dtype=dtype)
 log_rate_true = 0.7 + 0.65 * torch.sin(t / 3.2) + 0.2 * torch.cos(t / 1.7)
@@ -59,7 +50,7 @@ sigma_rw = 0.32
 with Model() as poisson_model:
     x = RandomParameter(
         "x",
-        GaussianRandomWalk(sigma_rw, init_mu=0.7, init_sigma=0.6, n_steps=T),
+        TimeSeries(Level(sigma_rw, init_mean=0.7, init_scale=0.6), n_steps=T),
         sampler="elliptical_slice",
     )
     rate = Exp("rate", x)
@@ -74,10 +65,11 @@ print(f"Mean likelihood evaluations per step: {n_evals.mean():.2f}")
 print("Poisson GRW diagnostics:", check_diagnostics(ess_result))
 
 # %%
-# 2. Save / load round-trip
-# -------------------------
-# ``SamplingResult.save`` writes a plain weights_only-safe dictionary of tensors
-# and metadata, and ``SamplingResult.load`` reconstructs the full result.
+# Saving and loading results
+# --------------------------
+# :meth:`~BayesianDLL.Samplers.SamplingResult.save` and
+# :meth:`~BayesianDLL.Samplers.SamplingResult.load` round-trip traces,
+# summaries, and PSIS-LOO scores.
 with tempfile.TemporaryDirectory() as tmpdir:
     archive_path = Path(tmpdir) / "elliptical_slice_poisson_result.pt"
     ess_result.save(archive_path)
@@ -92,8 +84,8 @@ loo_loaded = loo(loaded_result)
 print(f"Round-trip ELPD-LOO: original {loo_orig.elpd:.3f}, loaded {loo_loaded.elpd:.3f}")
 
 # %%
-# 3. Latent GP classification with ``sampler="elliptical_slice"``
-# ---------------------------------------------------------------
+# Latent GP classification
+# ------------------------
 n_pts = 24
 n_trials = 3
 x_gp = torch.linspace(-2.5, 2.5, n_pts, dtype=dtype)
@@ -130,7 +122,7 @@ ax.plot(t, rate_draws.mean(0), color="C0", label="posterior mean")
 ax.plot(t, torch.exp(log_rate_true), "k--", label="true rate")
 ax.set_xlabel("time step t")
 ax.set_ylabel("count / rate")
-ax.set_title("GaussianRandomWalk + Poisson (elliptical_slice)")
+ax.set_title("Level random walk + Poisson")
 ax.legend(frameon=False, fontsize="small")
 
 ax = axes[1]
@@ -153,7 +145,7 @@ ax.plot(x_gp, prob_draws.mean(0), color="C2", label="posterior mean P(y=1)")
 ax.plot(x_gp, true_probs, "k--", label="true P(y=1)")
 ax.set_xlabel("x")
 ax.set_ylabel("P(y = 1)")
-ax.set_title("LatentGP + Bernoulli (sampler='elliptical_slice')")
+ax.set_title("Latent GP classification")
 ax.legend(frameon=False, fontsize="small")
 
 plt.show()

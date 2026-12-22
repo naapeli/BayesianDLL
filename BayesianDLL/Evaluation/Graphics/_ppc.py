@@ -5,7 +5,7 @@ from .._ppc import PPCResult, ppc_pvalue
 
 
 def plot_ppc_statistic(
-    predicative_distribution,
+    predictive_distribution,
     data=None,
     statistic="mean",
     var_name=None,
@@ -20,7 +20,7 @@ def plot_ppc_statistic(
 
     Parameters
     ----------
-    predicative_distribution : PredicativeResult or PPCResult
+    predictive_distribution : PredictiveResult or PPCResult
         Posterior predictive draws (then ``data`` is required), or the
         :class:`~BayesianDLL.Evaluation.PPCResult` of
         :func:`~BayesianDLL.Evaluation.ppc_pvalue`, in which case ``data``,
@@ -42,12 +42,12 @@ def plot_ppc_statistic(
     -------
     matplotlib.axes.Axes
     """
-    if isinstance(predicative_distribution, PPCResult):
-        result = predicative_distribution
+    if isinstance(predictive_distribution, PPCResult):
+        result = predictive_distribution
     else:
         if data is None:
             raise ValueError("The observed data are needed to compute the test statistic.")
-        result = ppc_pvalue(predicative_distribution, data, statistic=statistic, var_name=var_name)
+        result = ppc_pvalue(predictive_distribution, data, statistic=statistic, var_name=var_name)
 
     if ax is None:
         _, ax = plt.subplots(layout="constrained")

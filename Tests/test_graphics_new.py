@@ -18,7 +18,7 @@ from BayesianDLL.Evaluation.Graphics import (
     plot_rank,
     plot_sbc,
 )
-from BayesianDLL.Samplers import PredicativeResult, SampleStats, SamplingResult
+from BayesianDLL.Samplers import PredictiveResult, SampleStats, SamplingResult
 
 
 def _sample_result_with_stats(n_chains=3, n_draws=50, n_divergent=4, seed=0):
@@ -168,7 +168,7 @@ def _synthetic_loo_inputs(seed=0):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         elpd = loo(log_lik_t, pointwise=True, reff=1.0)
-    pred = PredicativeResult(
+    pred = PredictiveResult(
         {"y": torch.from_numpy(mu.reshape(-1, 1, 1) + rng.normal(size=(300, 3, n_obs)))}
     )
     return elpd, pred, torch.from_numpy(y), log_lik_t

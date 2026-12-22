@@ -394,7 +394,7 @@ def test_prediction_evaluates_the_basis_at_new_inputs(centred):
     grid = torch.linspace(-1.0, 2.0, 11, dtype=DTYPE)
     predictions = gp_predictive(f, trace, grid, n_samples=1, observation_noise=0.0)
     model.data["x"].set_value(grid)
-    result = model.posterior_predicative(trace, samples_per_step=2, progress_bar=False)
+    result = model.posterior_predictive(trace, samples_per_step=2, progress_bar=False)
     torch.testing.assert_close(result["f"].reshape(3, 11), predictions[:, 0])
     assert result["y"].shape == (3, 2, 11)
 

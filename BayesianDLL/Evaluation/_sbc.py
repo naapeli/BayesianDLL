@@ -144,7 +144,7 @@ def sbc(
     """Run Simulation-Based Calibration (SBC) on a probabilistic model.
 
     Generates ``n_simulations`` prior parameter draws and corresponding synthetic
-    datasets from ``model`` via :meth:`~BayesianDLL.Model.prior_predicative`.
+    datasets from ``model`` via :meth:`~BayesianDLL.Model.prior_predictive`.
     For each synthetic dataset, conditions a copy of ``model`` (without mutating
     the original model), runs posterior inference via ``fit`` (defaulting to
     ``conditioned.sample(n_samples, warmup, n_chains=n_chains, ...)``), and
@@ -201,7 +201,7 @@ def sbc(
     if not getattr(model, "params", None) and not getattr(model, "enumerated_params", None):
         raise ValueError("SBC requires a model with at least one random parameter.")
 
-    prior_pred = model.prior_predicative(
+    prior_pred = model.prior_predictive(
         n_samples=n_simulations, samples_per_step=1, progress_bar=False
     )
     prior_result = prior_pred.prior

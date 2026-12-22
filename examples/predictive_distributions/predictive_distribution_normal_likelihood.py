@@ -7,7 +7,7 @@ Normal measurements are modelled with an unknown mean and standard deviation,
 ``sigma ~ HalfNormal(5)``.
 
 The **prior predictive** distribution shows what data the model expects
-before seeing any: ``prior_predicative`` draws parameters from their
+before seeing any: ``prior_predictive`` draws parameters from their
 priors and then data from the likelihood, by ancestral sampling and without
 MCMC. Weakly informative priors should give replicated data on a plausible
 scale that comfortably covers the observations; the prior draws themselves
@@ -40,20 +40,20 @@ with Model() as model:
     with plate("observations", n_obs):
         ObservedParameter("y", Normal(mean, sigma), y)
 
-prior_predictive = model.prior_predicative(30, samples_per_step=5, progress_bar=False)
+prior_predictive = model.prior_predictive(30, samples_per_step=5, progress_bar=False)
 print("\nprior draws of the parameters")
 print(summary(prior_predictive.prior).to_string())
 
 result = model.sample(300, 200, n_chains=2, seed=0, delta=0.85, chain_method="vectorized", progress_bar=False)
 print("\nposterior")
 print(summary(result).to_string())
-posterior_predictive = model.posterior_predicative(result, n_samples=30, samples_per_step=5, progress_bar=False)
+posterior_predictive = model.posterior_predictive(result, n_samples=30, samples_per_step=5, progress_bar=False)
 
 fig, axes = plt.subplots(2, 2, figsize=(12, 8), layout="constrained")
 for row, (label, predictive) in enumerate((("Prior", prior_predictive), ("Posterior", posterior_predictive))):
     for column, kind in enumerate(("pdf", "cdf")):
         ax = axes[row, column]
-        Graphics.plot_predicative_distribution(predictive, y, kind=kind, ax=ax)
+        Graphics.plot_predictive_distribution(predictive, y, kind=kind, ax=ax)
         ax.set_title(f"{label} predictive {'density' if kind == 'pdf' else 'distribution function'} vs data")
         ax.set_xlabel("y")
         ax.legend(loc="upper left" if kind == "pdf" else "lower right", fontsize="small", frameon=False)

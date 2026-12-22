@@ -1,7 +1,7 @@
 Convergence Diagnostics and Summaries
 =====================================
 
-MCMC convergence checks, posterior summaries, and simulation-based calibration.
+MCMC and variational inference diagnostics, posterior summaries, and simulation-based calibration.
 
 .. currentmodule:: BayesianDLL.Evaluation
 
@@ -20,6 +20,10 @@ MCMC convergence checks, posterior summaries, and simulation-based calibration.
 .. autofunction:: bfmi
 
 .. autoclass:: DiagnosticsResult
+   :members:
+   :show-inheritance:
+
+.. autoclass:: VIDiagnosticsResult
    :members:
    :show-inheritance:
 

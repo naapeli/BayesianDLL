@@ -60,12 +60,13 @@ sphinx_gallery_conf = {
 _TOP_LEVEL_ALIASES = {
     "BayesianDLL.sample": "BayesianDLL.Samplers.sample",
     "BayesianDLL.sample_smc": "BayesianDLL.Samplers.sample_smc",
-    "BayesianDLL.prior_predicative": "BayesianDLL.Samplers.prior_predicative",
-    "BayesianDLL.posterior_predicative": "BayesianDLL.Samplers.posterior_predicative",
+    "BayesianDLL.prior_predictive": "BayesianDLL.Samplers.prior_predictive",
+    "BayesianDLL.posterior_predictive": "BayesianDLL.Samplers.posterior_predictive",
     "BayesianDLL.find_map": "BayesianDLL.Variational.find_map",
     "BayesianDLL.laplace": "BayesianDLL.Variational.laplace",
     "BayesianDLL.bbvi": "BayesianDLL.Variational.bbvi",
     "BayesianDLL.elbo": "BayesianDLL.Variational.elbo",
+    "BayesianDLL.em": "BayesianDLL.Variational.em",
 }
 
 

@@ -82,7 +82,7 @@ plt.show()
 
 `ExactGP` analytically integrates out the latent function for a Gaussian
 likelihood. Variational inference then optimizes a guide over the GP
-hyperparameters, and `model.posterior_predicative` draws posterior predictive
+hyperparameters, and `model.posterior_predictive` draws posterior predictive
 samples at new inputs:
 
 ```python
@@ -144,6 +144,6 @@ Graphics.plot_posterior(trace, vars="random")
 Graphics.plot_posterior(trace, vars="deterministic")
 
 inputs.set_value(torch.linspace(-0.1, 1.1, 100, dtype=x.dtype))
-predictions = model.posterior_predicative(trace, samples_per_step=4)
+predictions = model.posterior_predictive(trace, samples_per_step=4)
 plt.show()
 ```

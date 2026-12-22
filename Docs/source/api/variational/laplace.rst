@@ -44,4 +44,4 @@ Linearised Predictive
 :meth:`LaplaceApproximation.predictive` propagates the Gaussian through a
 first-order linearisation of the model outputs around the mode instead of
 sampling nonlinear forward passes. It evaluates Jacobians at the current
-``Data`` values and returns a :class:`~BayesianDLL.Samplers.PredicativeResult`.
+``Data`` values and returns a :class:`~BayesianDLL.Samplers.PredictiveResult`.

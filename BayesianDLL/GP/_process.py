@@ -677,7 +677,7 @@ class _DenseLatentGP(LatentGP):
                 raise ValueError(
                     f"LatentGP '{self.name}' has {z.shape[1]} latent values but its inputs have {x.shape[1]} rows. "
                     "Inputs other than the training inputs are only supported for prediction "
-                    "(posterior_predicative or predict)."
+                    "(posterior_predictive or predict)."
                 )
             return self._conditional_draw(values, context, x, z, kernel_values, raw), None
         covariance = self.gp_kernel.batch_evaluate(x, x, kernel_values)

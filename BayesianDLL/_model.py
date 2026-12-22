@@ -218,6 +218,63 @@ def _move_tensors(root, device, dtype):
     visit(root)
 
 
+def _to_plain_coord(value):
+    if isinstance(value, torch.Tensor):
+        if value.ndim == 0:
+            return value.item()
+        raise ValueError("Coordinate label tensors must be scalar (0-d).")
+    if hasattr(value, "item") and callable(value.item) and getattr(value, "ndim", 0) == 0:
+        return value.item()
+    return value
+
+
+def _normalize_coord_values(dim_name, values):
+    if not isinstance(dim_name, str) or not dim_name:
+        raise ValueError("Coordinate dimension name must be a non-empty string.")
+    if isinstance(values, (str, bytes)):
+        raise TypeError(
+            f"Coordinates for dimension '{dim_name}' must be a sequence of labels, not {type(values).__name__}."
+        )
+    if isinstance(values, torch.Tensor):
+        if values.ndim != 1:
+            raise ValueError(
+                f"Coordinates for dimension '{dim_name}' must be 1-dimensional, got shape {tuple(values.shape)}."
+            )
+        return tuple(v.item() for v in values)
+    if hasattr(values, "ndim") and hasattr(values, "tolist"):
+        if values.ndim != 1:
+            raise ValueError(
+                f"Coordinates for dimension '{dim_name}' must be 1-dimensional, got shape {tuple(values.shape)}."
+            )
+        return tuple(values.tolist())
+    try:
+        seq = list(values)
+    except TypeError as exc:
+        raise TypeError(
+            f"Coordinates for dimension '{dim_name}' must be an iterable of labels, got {type(values).__name__}."
+        ) from exc
+    return tuple(_to_plain_coord(v) for v in seq)
+
+
+def _normalize_dims(dims):
+    if dims is None:
+        return None
+    if isinstance(dims, str):
+        if not dims:
+            raise ValueError("Dimension names must be non-empty strings.")
+        return (dims,)
+    if isinstance(dims, bytes):
+        raise TypeError("dims must be a string or sequence of strings, not bytes.")
+    try:
+        items = tuple(dims)
+    except TypeError as exc:
+        raise TypeError(f"dims must be a string or sequence of strings, got {type(dims).__name__}.") from exc
+    for dim in items:
+        if not isinstance(dim, str) or not dim:
+            raise ValueError(f"Dimension names must be non-empty strings, got {dim!r}.")
+    return items
+
+
 class Model:
     """A probabilistic model: a directed acyclic graph of parameters, data and observations.
 
@@ -227,6 +284,12 @@ class Model:
     (:meth:`compile`). Log densities are taken in the unconstrained space of
     every random parameter (with the log-Jacobian of its transform), and
     enumerated parameters are summed out.
+
+    Parameters
+    ----------
+    coords : Mapping[str, Sequence], optional
+        Coordinate labels per dimension (e.g. ``{"school": ["A", "B", ...]}``),
+        referenced by nodes via ``dims``.
 
     Attributes
     ----------
@@ -240,13 +303,17 @@ class Model:
         Deterministic functions of other nodes.
     data : dict[str, Data]
         Mutable data inputs.
+    coords : dict[str, tuple]
+        Coordinate labels per dimension name.
+    dims : dict[str, tuple[str, ...]]
+        Dimension names per node name.
     graph : networkx.DiGraph
         The dependency graph; each node has a ``"type"`` attribute.
     n_chains : int or None
         The chain dimension while the model is batched (:meth:`batch`), else ``None``.
     """
 
-    def __init__(self):
+    def __init__(self, coords=None):
         self.data = {}
         self.params: dict[str, RandomParameter] = {}
         # Finite-support discrete parameters that are summed out of the joint
@@ -254,6 +321,8 @@ class Model:
         self.enumerated_params: dict[str, RandomParameter] = {}
         self.observed_params: dict[str, ObservedParameter] = {}
         self.deterministic_params: dict[str, DeterministicParameter] = {}
+        self.coords: dict[str, tuple] = {}
+        self.dims: dict[str, tuple[str, ...]] = {}
         self.graph = DiGraph()
         self._enumeration_groups = []
         self._enumeration_group_of: dict[str, object] = {}
@@ -267,6 +336,72 @@ class Model:
         self._batch_mode = None
         self._batched_nodes: set[str] = set()
         self._alignment_cache = {}
+        if coords is not None:
+            self.add_coords(coords)
+
+    def add_coords(self, coords):
+        """Register coordinate labels for one or more dimensions.
+
+        Parameters
+        ----------
+        coords : Mapping[str, Sequence]
+            Mapping from dimension name to a 1-D sequence of labels.
+
+        Returns
+        -------
+        Model
+            This model (modified in place).
+        """
+        if not isinstance(coords, Mapping):
+            raise TypeError(f"coords must be a mapping from dimension name to coordinate labels, got {type(coords).__name__}.")
+        normalized = {dim_name: _normalize_coord_values(dim_name, values) for dim_name, values in coords.items()}
+        for dim_name, labels in normalized.items():
+            if dim_name in self.coords and len(self.coords[dim_name]) != len(labels):
+                users = [node for node, node_dims in self.dims.items() if dim_name in node_dims]
+                if users:
+                    raise ValueError(
+                        f"Cannot change length of coordinate dimension '{dim_name}' from "
+                        f"{len(self.coords[dim_name])} to {len(labels)} because it is used by {users}."
+                    )
+        self.coords.update(normalized)
+        return self
+
+    def _validate_dims(self, node_name, dims):
+        normalized = _normalize_dims(dims)
+        if normalized is None:
+            return None
+        for dim in normalized:
+            if dim not in self.coords:
+                raise ValueError(
+                    f"Unknown dimension '{dim}' for '{node_name}'. "
+                    f"Known coordinates: {sorted(self.coords)}."
+                )
+        return normalized
+
+    def _validate_dims_shape(self, node_name, dims, shape, allow_trailing=True):
+        if dims is None:
+            return
+        shape = tuple(shape)
+        expected = tuple(len(self.coords[d]) for d in dims)
+        if len(expected) > len(shape):
+            raise ValueError(
+                f"Node '{node_name}' with dims={dims} requires at least {len(expected)} dimension(s) "
+                f"with sizes {expected}, got shape {shape}."
+            )
+        if allow_trailing:
+            if shape[:len(expected)] != expected:
+                raise ValueError(
+                    f"Shape mismatch for '{node_name}' with dims={dims}: expected leading shape "
+                    f"{expected}, got {shape}."
+                )
+        elif shape != expected:
+            raise ValueError(
+                f"Shape mismatch for '{node_name}' with dims={dims}: expected shape {expected}, got {shape}."
+            )
+
+    def _register_dims(self, node_name, dims):
+        if dims:
+            self.dims[node_name] = dims
 
     def __enter__(self):
         push_model(self)
@@ -1321,6 +1456,55 @@ class Model:
             subsample_plate=subsample_plate,
             kl_annealing=kl_annealing,
         )
+
+    def em(
+        self,
+        latents,
+        method="saem",
+        n_iters=50,
+        e_samples=10,
+        e_warmup=20,
+        m_steps=20,
+        m_lr=1e-2,
+        m_betas=(0.9, 0.999),
+        saem_power=0.7,
+        guide=None,
+        e_epochs=30,
+        e_lr=1e-2,
+        seed=None,
+        verbose=True,
+        callback_frequency=1,
+        **e_kwargs,
+    ):
+        """Fit global parameters with Expectation-Maximisation over ``latents``.
+
+        See :func:`~BayesianDLL.Variational.em` for parameter details.
+
+        Returns
+        -------
+        EMResult
+            Estimated global parameters, final E-step latent draws, and objective history.
+        """
+        from .Variational import em as _em
+        return _em(
+            self,
+            latents,
+            method=method,
+            n_iters=n_iters,
+            e_samples=e_samples,
+            e_warmup=e_warmup,
+            m_steps=m_steps,
+            m_lr=m_lr,
+            m_betas=m_betas,
+            saem_power=saem_power,
+            guide=guide,
+            e_epochs=e_epochs,
+            e_lr=e_lr,
+            seed=seed,
+            verbose=verbose,
+            callback_frequency=callback_frequency,
+            **e_kwargs,
+        )
     
     def _capture_training_data(self):
         """Remember the current data as the training data of nodes that condition predictions on it (GPs).
@@ -1381,13 +1565,13 @@ class Model:
 
         Returns
         -------
-        PredicativeResult
+        PredictiveResult
             Predictive samples of shape ``(1, samples_per_step, *predictive_shape)``.
         """
         values = self.point_trace()
         if parameters is not None:
             values.update(self._point_values(parameters))
-        return self.posterior_predicative(values, n_samples=1, samples_per_step=samples_per_step, progress_bar=progress_bar)
+        return self.posterior_predictive(values, n_samples=1, samples_per_step=samples_per_step, progress_bar=progress_bar)
 
     def set_params(self, parameters):
         """Set the model's current parameters from a dictionary or MAPResult.
@@ -1401,7 +1585,7 @@ class Model:
             parameter = self.params.get(name, self.enumerated_params.get(name))
             parameter.set_constrained_value(value.to(device=parameter.constrained_value.device))
 
-    def posterior_predicative(self, trace, n_samples=None, samples_per_step=20, progress_bar=True):
+    def posterior_predictive(self, trace, n_samples=None, samples_per_step=20, progress_bar=True):
         """Draw posterior predictive samples conditional on observed data.
 
         Parameters
@@ -1417,13 +1601,13 @@ class Model:
 
         Returns
         -------
-        PredicativeResult
+        PredictiveResult
             Predictive draws of observed variables.
         """
-        from .Samplers import posterior_predicative as _pp
+        from .Samplers import posterior_predictive as _pp
         return _pp(trace=trace, n_samples=n_samples, samples_per_step=samples_per_step, model=self, progress_bar=progress_bar)
 
-    def prior_predicative(self, n_samples=20, samples_per_step=500, progress_bar=True):
+    def prior_predictive(self, n_samples=20, samples_per_step=500, progress_bar=True):
         """Draw samples from the prior predictive distribution by ancestral sampling.
 
         Parameters
@@ -1437,10 +1621,10 @@ class Model:
 
         Returns
         -------
-        PredicativeResult
+        PredictiveResult
             Predictive draws of observed variables, with prior parameter draws in ``.prior``.
         """
-        from .Samplers import prior_predicative as _pp
+        from .Samplers import prior_predictive as _pp
         return _pp(n_samples=n_samples, samples_per_step=samples_per_step, model=self, progress_bar=progress_bar)
 
     def condition(self, random_variable_names_and_values=None, **kwargs):
@@ -1703,7 +1887,7 @@ def predict(parameters=None, samples_per_step=20, model=None, progress_bar=False
 
     Returns
     -------
-    PredicativeResult
+    PredictiveResult
         Predictive samples of observed nodes.
     """
     model = get_active_model() if model is None else model

@@ -50,13 +50,17 @@ def _select_trace_components(
             continue
         arr = tensor.to(torch.float64).numpy()
         extra_shape = arr.shape[2:]
+        has_dims = hasattr(result, "format_index") and name in getattr(result, "dims", {})
         if len(extra_shape) == 0:
             components.append((name, arr))
-        elif extra_shape == (1,):
+        elif extra_shape == (1,) and not has_dims:
             components.append((name, arr[:, :, 0]))
         else:
             for idx in product(*(range(d) for d in extra_shape)):
-                label = f"{name}[{','.join(str(i) for i in idx)}]"
+                if has_dims:
+                    label = result.format_index(name, idx)
+                else:
+                    label = f"{name}[{','.join(str(i) for i in idx)}]"
                 components.append((label, arr[(slice(None), slice(None)) + idx]))
 
     if not components:
@@ -803,7 +807,7 @@ def plot_loo_pit(
 
     Parameters
     ----------
-    predictive : PredicativeResult, dict, or Tensor
+    predictive : PredictiveResult, dict, or Tensor
         Posterior predictive draws of shape ``(n_samples, samples_per_step, *obs_shape)``.
     observed : Tensor or dict
         Observed data tensor(s).

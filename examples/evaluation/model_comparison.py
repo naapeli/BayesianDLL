@@ -105,7 +105,7 @@ def curvature(dataset):
 
 checks, predictives = {}, {}
 for name, model in models.items():
-    predictive = model.posterior_predicative(results[name], n_samples=40, samples_per_step=10, progress_bar=False)
+    predictive = model.posterior_predictive(results[name], n_samples=40, samples_per_step=10, progress_bar=False)
     predictives[name] = predictive
     checks[name] = ppc_pvalue(predictive, y, curvature)
     print(f"{name}: P(T(y_rep) >= T(y)) = {checks[name].p_value:.3f}")

@@ -267,7 +267,7 @@ class LaplaceApproximation(BaseGuide):
         r"""Posterior predictive draws, optionally through a linearisation of the model outputs.
 
         With ``linearise=False`` this evaluates the model at ``n_samples`` draws of the
-        latents (like ``model.posterior_predicative(approximation.sample(n_samples))``).
+        latents (like ``model.posterior_predictive(approximation.sample(n_samples))``).
         With ``linearise=True`` every output node :math:`f(\theta)` is replaced by
         its first-order expansion at the mode,
         :math:`f(\theta) \approx f(\theta^*) + J (\theta - \theta^*)`, where
@@ -298,7 +298,7 @@ class LaplaceApproximation(BaseGuide):
 
         Returns
         -------
-        PredicativeResult
+        PredictiveResult
             Draws of shape ``(n_samples, samples_per_step, *predictive_shape)``; the
             (linearised) values of the deterministic nodes are in ``deterministic``.
         """

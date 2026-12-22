@@ -8,7 +8,7 @@ positive, so the model places the prior on its logarithm,
 ``Exp``. On the log scale the posterior is close to Gaussian, which suits
 NUTS, and the prior covers rates from about 0.05 to 20.
 
-After sampling, ``posterior_predicative`` draws replicated datasets: for each
+After sampling, ``posterior_predictive`` draws replicated datasets: for each
 selected posterior draw the parameters are fixed and new waiting times are
 drawn exactly from the likelihood. If the model fits, the replicated data
 look like the observed data. The figures compare their densities and
@@ -42,7 +42,7 @@ result = model.sample(300, 200, n_chains=2, seed=0, delta=0.85, chain_method="ve
 print(summary(result, include_deterministic=True).to_string())
 print(f"true rate {rate_true}, divergent transitions {sum(result.divergences)}")
 
-predictive = model.posterior_predicative(result, n_samples=40, samples_per_step=5, progress_bar=False)
+predictive = model.posterior_predictive(result, n_samples=40, samples_per_step=5, progress_bar=False)
 check = ppc_pvalue(predictive, waits, "max")
 print(f"posterior predictive p-value of the largest waiting time: {check.p_value:.2f}")
 
@@ -53,10 +53,10 @@ log_density = (torch.distributions.Normal(0.0, 1.5).log_prob(rate_grid.log()) - 
 exact = torch.softmax(log_density, 0) / (rate_grid[1] - rate_grid[0])
 
 fig, axes = plt.subplots(2, 2, figsize=(12, 8), layout="constrained")
-Graphics.plot_predicative_distribution(predictive, waits, kind="pdf", ax=axes[0, 0])
+Graphics.plot_predictive_distribution(predictive, waits, kind="pdf", ax=axes[0, 0])
 axes[0, 0].set_title("Replicated densities vs data")
 axes[0, 0].set_xlabel("waiting time")
-Graphics.plot_predicative_distribution(predictive, waits, kind="cdf", ax=axes[0, 1])
+Graphics.plot_predictive_distribution(predictive, waits, kind="cdf", ax=axes[0, 1])
 axes[0, 1].set_title("Replicated distribution functions vs data")
 axes[0, 1].set_xlabel("waiting time")
 axes[0, 0].legend(loc="upper right", fontsize="small", frameon=False)

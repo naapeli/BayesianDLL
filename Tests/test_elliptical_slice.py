@@ -16,7 +16,7 @@ from BayesianDLL.Distributions import (
 from BayesianDLL.GP import LatentGP, RBF
 from BayesianDLL.Samplers import EllipticalSlice, SamplingBlock
 from BayesianDLL.Samplers._sample import _build_blocks, _select_sampler
-from BayesianDLL.TimeSeries import AR, GaussianRandomWalk
+from BayesianDLL.TimeSeries import AR, Constant, Integrated, Level, Seasonal, TimeSeries, Trend
 
 
 def _conjugate_mvn_posterior(mu0, cov0, obs_prec, obs_sum):
@@ -211,7 +211,7 @@ def test_gaussian_random_walk_posterior_with_elliptical_slice():
     sigma_obs = 0.4
 
     with Model() as model:
-        x = RandomParameter("x", GaussianRandomWalk(sigma_rw, n_steps=T), sampler="elliptical_slice")
+        x = RandomParameter("x", TimeSeries(Level(sigma_rw, init_scale=sigma_rw), n_steps=T), sampler="elliptical_slice")
         ObservedParameter("y", Normal(x, sigma_obs), y_obs)
 
     result = model.sample(400, 100, n_chains=1, progress_bar=False, check_convergence=False, seed=13)
@@ -242,7 +242,7 @@ def test_ar1_posterior_and_hierarchical_blocks():
 
     with Model() as model:
         mu = RandomParameter("mu", Normal(0.0, 2.0), sampler="elliptical_slice")
-        x = RandomParameter("x", AR(phi, 0.5, mu=mu, n_steps=T, init="stationary"), sampler="elliptical_slice")
+        x = RandomParameter("x", TimeSeries(AR(phi, 0.5) + Constant(mu), n_steps=T), sampler="elliptical_slice")
         ObservedParameter("y", Normal(x, 0.4), y_obs)
 
     blocks = _build_blocks(model)
@@ -299,10 +299,22 @@ def test_elliptical_slice_validation_and_errors():
     with pytest.raises(ValueError, match="continuous Gaussian"):
         _build_blocks(discrete)
 
-    with Model() as conditional_ar:
-        RandomParameter("x", AR(torch.tensor([0.5]), 1.0, n_steps=5, init="conditional"), sampler="elliptical_slice")
+    with Model() as integrated_ts:
+        RandomParameter("x", TimeSeries(Integrated(AR(torch.tensor([0.5]), 1.0), d=1), n_steps=5), sampler="elliptical_slice")
+    with pytest.raises(ValueError, match="Integrated"):
+        _build_blocks(integrated_ts)
+
+    with Model() as nonstationary_ar:
+        RandomParameter("x", TimeSeries(AR(torch.tensor([1.2]), 1.0), n_steps=5), sampler="elliptical_slice")
     with pytest.raises(ValueError, match="stationary"):
-        _build_blocks(conditional_ar)
+        _build_blocks(nonstationary_ar)
+
+    # Composite undifferenced TimeSeries works as an ESS prior
+    with Model() as composite_ts:
+        x = RandomParameter("x", TimeSeries(Trend(0.1, init_cov=1.0) + Seasonal(4, init_var=1.0), n_steps=8), sampler="elliptical_slice")
+        ObservedParameter("y", Normal(x, 0.5), torch.zeros(8, dtype=torch.float64))
+    comp_res = composite_ts.sample(40, 20, n_chains=1, progress_bar=False, check_convergence=False, seed=3)
+    assert comp_res["x"].shape == (1, 40, 8) and torch.isfinite(comp_res["x"]).all()
 
     with Model() as dependent:
         a = RandomParameter("a", Normal(0.0, 1.0))

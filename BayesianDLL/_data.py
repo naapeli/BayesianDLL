@@ -138,6 +138,8 @@ class Data(_OperatorMixin):
         The data (copied into a tensor).
     event_ndim : int, default 0
         Number of trailing event dimensions, between 0 and the rank of ``value``.
+    dims : str or sequence of str, optional
+        Named dimensions referencing entries in the active model's ``coords``.
 
     Notes
     -----
@@ -146,7 +148,7 @@ class Data(_OperatorMixin):
     the leading ones.
     """
 
-    def __init__(self, name, value, event_ndim=0):
+    def __init__(self, name, value, event_ndim=0, dims=None):
         model = get_active_model()
         if model is None:
             raise RuntimeError("One should select an active model before creating data.")
@@ -154,14 +156,20 @@ class Data(_OperatorMixin):
             raise ValueError("Data name must be a non-empty string.")
         if name in model.graph:
             raise ValueError(f"A model node named '{name}' already exists.")
-        self.name = name
-        self._value = torch.as_tensor(value).detach().clone()
+        dims = model._validate_dims(name, dims)
+        tensor_value = torch.as_tensor(value).detach().clone()
         if isinstance(event_ndim, bool) or not isinstance(event_ndim, int):
             raise TypeError("event_ndim must be an integer.")
-        if not 0 <= event_ndim <= self._value.ndim:
+        if not 0 <= event_ndim <= tensor_value.ndim:
             raise ValueError("event_ndim must be between zero and the data tensor rank.")
+        if dims:
+            model._validate_dims_shape(name, dims, tensor_value.shape, allow_trailing=True)
+        self.name = name
+        self._value = tensor_value
+        self.dims = dims
         self._event_shape = self._value.shape[-event_ndim:] if event_ndim else torch.Size()
         model.data[name] = self
+        model._register_dims(name, dims)
         model.graph.add_node(name, type="data")
         model._compiled = False
 

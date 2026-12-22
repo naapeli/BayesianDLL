@@ -3,8 +3,8 @@ from ._Metropolis import Metropolis, FiniteGibbs
 from ._Slice import Slice
 from ._EllipticalSlice import EllipticalSlice
 from ._SMC import sample_smc
-from ._sample import sample, prior_predicative, posterior_predicative, SamplingBlock
-from ._result import SamplingResult, PredicativeResult, SampleStats
+from ._sample import sample, prior_predictive, posterior_predictive, SamplingBlock
+from ._result import SamplingResult, PredictiveResult, SampleStats
 
 __all__ = [
     "NUTS",
@@ -14,10 +14,10 @@ __all__ = [
     "EllipticalSlice",
     "sample_smc",
     "sample",
-    "prior_predicative",
-    "posterior_predicative",
+    "prior_predictive",
+    "posterior_predictive",
     "SamplingResult",
-    "PredicativeResult",
+    "PredictiveResult",
     "SampleStats",
 ]
 

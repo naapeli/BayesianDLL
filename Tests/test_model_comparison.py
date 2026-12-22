@@ -14,7 +14,7 @@ from BayesianDLL.Evaluation import (
     Graphics, compare, effective_sample_size, loo, ppc_pvalue, psis, waic,
 )
 from BayesianDLL.Evaluation._information_criteria import psis_tail_length, relative_efficiency, stacking_weights
-from BayesianDLL.Samplers import PredicativeResult
+from BayesianDLL.Samplers import PredictiveResult
 
 az = pytest.importorskip("arviz")
 
@@ -312,7 +312,7 @@ def test_ppc_pvalue_builtin_and_callable_statistics():
     torch.manual_seed(0)
     replicated = torch.randn(10, 20, 15, dtype=torch.float64)
     observed = torch.randn(15, dtype=torch.float64) + 0.3
-    predictive = PredicativeResult({"y": replicated})
+    predictive = PredictiveResult({"y": replicated})
     flat = replicated.reshape(200, 15)
 
     result = ppc_pvalue(predictive, observed, "mean")
@@ -333,21 +333,21 @@ def test_ppc_pvalue_builtin_and_callable_statistics():
     skewness = ppc_pvalue(predictive, observed, "skew")
     np.testing.assert_allclose(skewness.t_rep.numpy(), skew(flat.numpy(), axis=1))
 
-    counts = PredicativeResult({"y": torch.poisson(torch.full((4, 5, 12), 0.7))})
+    counts = PredictiveResult({"y": torch.poisson(torch.full((4, 5, 12), 0.7))})
     zeros = ppc_pvalue(counts, torch.zeros(12), "n_zeros")
     assert zeros.t_observed == 12 and zeros.p_value == pytest.approx((zeros.t_rep >= 12).double().mean().item())
 
     with pytest.raises(ValueError, match="Unknown statistic"):
         ppc_pvalue(predictive, observed, "kurtosis")
     with pytest.raises(ValueError, match="var_name"):
-        ppc_pvalue(PredicativeResult({"a": replicated, "b": replicated}), observed)
+        ppc_pvalue(PredictiveResult({"a": replicated, "b": replicated}), observed)
 
 
 def test_plot_ppc_statistic():
     replicated = torch.randn(10, 20, 15, dtype=torch.float64)
     observed = torch.randn(15, dtype=torch.float64)
-    ax = Graphics.plot_ppc_statistic(PredicativeResult({"y": replicated}), observed, statistic="max")
-    result = ppc_pvalue(PredicativeResult({"y": replicated}), observed, "max")
+    ax = Graphics.plot_ppc_statistic(PredictiveResult({"y": replicated}), observed, statistic="max")
+    result = ppc_pvalue(PredictiveResult({"y": replicated}), observed, "max")
     assert f"p = {result.p_value:.3f}" in ax.get_title()
     assert any(line.get_xdata()[0] == pytest.approx(result.t_observed) for line in ax.get_lines())
     ax = Graphics.plot_ppc_statistic(result)

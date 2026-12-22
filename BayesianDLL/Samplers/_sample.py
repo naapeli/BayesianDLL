@@ -15,7 +15,7 @@ from ._NUTS import NUTS
 from ._Metropolis import Metropolis, FiniteGibbs, has_finite_support
 from ._Slice import Slice
 from ._EllipticalSlice import EllipticalSlice
-from ._result import SamplingResult, PredicativeResult, SampleStats
+from ._result import SamplingResult, PredictiveResult, SampleStats
 from .._active_model._active_model import get_active_model
 from ..Evaluation import gelman_rubin
 from ..Evaluation._bfmi import bfmi
@@ -67,7 +67,7 @@ def _normalize_sampler_name(sampler):
 
 def _gaussian_prior_error(model, name):
     from ..Distributions._distributions import Normal, MultivariateNormal
-    from ..TimeSeries._priors import GaussianRandomWalk, AR
+    from ..TimeSeries._timeseries import TimeSeries
 
     param = model.params[name]
     dist = param.distribution
@@ -81,18 +81,13 @@ def _gaussian_prior_error(model, name):
             f"The elliptical slice sampler cannot be used on '{name}' because its prior depends "
             f"on a marginalized parameter."
         )
-    if isinstance(dist, AR):
-        if dist.init != "stationary":
-            return (
-                f"The elliptical slice sampler requires a stationary AR prior (init='stationary'), "
-                f"got init='{dist.init}' for '{name}'."
-            )
-        return None
-    if isinstance(dist, (Normal, MultivariateNormal, GaussianRandomWalk)):
+    if isinstance(dist, TimeSeries):
+        return dist._ess_validation_error(name)
+    if isinstance(dist, (Normal, MultivariateNormal)):
         return None
     return (
         f"The elliptical slice sampler requires a Gaussian prior "
-        f"(Normal, MultivariateNormal, GaussianRandomWalk, or stationary AR), "
+        f"(Normal, MultivariateNormal, or undifferenced TimeSeries), "
         f"but '{name}' has {type(dist).__name__}."
     )
 
@@ -142,9 +137,9 @@ def _validate_ess_block(model, param_names):
 
 def _build_ess_prior_fn(model, param_names, slices):
     """Build a callable returning ``(mu_flat, nu_flat)`` for an ESS block given current parent values."""
-    from ..Distributions._distributions import Normal, MultivariateNormal, _as_float as dist_as_float
+    from ..Distributions._distributions import Normal, MultivariateNormal
     from ..Distributions._resolve import resolve
-    from ..TimeSeries._priors import GaussianRandomWalk, AR
+    from ..TimeSeries._timeseries import TimeSeries
 
     specs = []
     for name in param_names:
@@ -155,13 +150,7 @@ def _build_ess_prior_fn(model, param_names, slices):
         specs.append((name, param.distribution, shape, dtype, device))
 
     mvn_cache = {}
-    ar_cache = {}
-
-    def _broadcast_batch(tensor, batch, dtype, device):
-        t = tensor.to(dtype=dtype, device=device)
-        if t.numel() == 1:
-            return t.reshape(()).expand(batch)
-        return t.expand(batch)
+    ts_cache = {}
 
     def prior_fn():
         mus = []
@@ -184,46 +173,8 @@ def _build_ess_prior_fn(model, param_names, slices):
                         mvn_cache[name] = (mu, L)
                 eps = torch.randn(*batch, dim, 1, dtype=dtype, device=device)
                 nu = (L @ eps).squeeze(-1)
-            elif isinstance(dist, GaussianRandomWalk):
-                T = shape[-1]
-                batch = shape[:-1]
-                sigma, drift, init_mu, s0 = dist._params()
-                sigma = _broadcast_batch(sigma, batch, dtype, device)
-                drift = _broadcast_batch(drift, batch, dtype, device)
-                init_mu = _broadcast_batch(init_mu, batch, dtype, device)
-                s0 = _broadcast_batch(s0, batch, dtype, device)
-                t = torch.arange(T, dtype=dtype, device=device)
-                mu = (init_mu.unsqueeze(-1) + drift.unsqueeze(-1) * t).expand(shape)
-                scale = torch.cat(
-                    [s0.unsqueeze(-1).expand(*batch, 1), sigma.unsqueeze(-1).expand(*batch, T - 1)],
-                    dim=-1,
-                )
-                eps = torch.randn(*batch, T, dtype=dtype, device=device)
-                nu = torch.cumsum(scale * eps, dim=-1)
-            elif isinstance(dist, AR):
-                T = shape[-1]
-                batch = shape[:-1]
-                p = dist.order
-                if not dist.parameters and name in ar_cache:
-                    phi_b, sig_b, mu, chol = ar_cache[name]
-                else:
-                    phi, sigma, mu_val = dist_as_float(dist.coefficients, dist.sigma, dist.mu)
-                    phi_b = phi.to(dtype=dtype, device=device).expand(*batch, p)
-                    sig_b = _broadcast_batch(sigma, batch, dtype, device)
-                    _, Gam, ok = dist._stationary_part(phi_b, sig_b)
-                    if not bool(ok.all()):
-                        raise ValueError(f"AR prior for '{name}' requires stationary coefficients.")
-                    chol = torch.linalg.cholesky(Gam).to(dtype=dtype, device=device).expand(*batch, p, p)
-                    mu = _broadcast_batch(mu_val, batch, dtype, device).unsqueeze(-1).expand(shape)
-                    if not dist.parameters:
-                        ar_cache[name] = (phi_b, sig_b, mu, chol)
-                eps0 = torch.randn(*batch, p, 1, dtype=dtype, device=device)
-                z = [(chol @ eps0).squeeze(-1)[..., i] for i in range(p)]
-                z = z[:T]
-                for _ in range(p, T):
-                    nxt = sum(phi_b[..., j] * z[-1 - j] for j in range(p)) + sig_b * torch.randn_like(sig_b)
-                    z.append(nxt)
-                nu = torch.stack(z, dim=-1)
+            elif isinstance(dist, TimeSeries):
+                mu, nu = dist._ess_prior_draw(shape, dtype, device, cache=ts_cache, cache_key=name)
             else:
                 raise ValueError(f"Unsupported distribution for elliptical slice sampling: {type(dist).__name__}")
             mus.append(mu.reshape(-1))
@@ -980,7 +931,19 @@ def _finish_sampling(model, n_samples, n_chains, check_convergence, trace, det_t
 
     _check_hamiltonian_diagnostics(sample_stats, max_depths, n_samples)
 
-    return SamplingResult(trace, divergences, acceptance_probabilities, step_sizes, deterministic_trace=det_trace, sample_stats=sample_stats, enumerated_probs=enumerated_probs, log_likelihood=log_lik, log_likelihood_unavailable=log_likelihood_unavailable)
+    return SamplingResult(
+        trace,
+        divergences,
+        acceptance_probabilities,
+        step_sizes,
+        deterministic_trace=det_trace,
+        sample_stats=sample_stats,
+        enumerated_probs=enumerated_probs,
+        log_likelihood=log_lik,
+        log_likelihood_unavailable=log_likelihood_unavailable,
+        coords=getattr(model, "coords", None),
+        dims=getattr(model, "dims", None),
+    )
 
 
 def _combine_sample_stats(per_chain):
@@ -1135,7 +1098,7 @@ def _sample_single_chain(chain, n_chains, model, initial_values, init_scale, n_s
     max_depths = [getattr(block.sampler, "max_depth", None) for block in blocks]
     return chain_trace, chain_det_trace, divergences_count, acceptance_probabilities, step_sizes, stats, max_depths, chain_enum_trace, chain_enum_probs, chain_log_lik
 
-def prior_predicative(n_samples=20, samples_per_step=500, model=None, progress_bar=True):
+def prior_predictive(n_samples=20, samples_per_step=500, model=None, progress_bar=True):
     """Draw from the prior predictive distribution by ancestral sampling.
 
     For each of the ``n_samples`` prior draws, the random parameters are
@@ -1156,7 +1119,7 @@ def prior_predicative(n_samples=20, samples_per_step=500, model=None, progress_b
 
     Returns
     -------
-    PredicativeResult
+    PredictiveResult
         Object containing predictive draws with shape ``(n_samples, samples_per_step, *predictive_shape)``.
         Its ``prior`` attribute holds a :class:`SamplingResult` of the prior parameter draws.
     """
@@ -1164,7 +1127,7 @@ def prior_predicative(n_samples=20, samples_per_step=500, model=None, progress_b
     return _ancestral_predictive(model, n_samples, samples_per_step, None, progress_bar)
 
 
-def posterior_predicative(trace, n_samples=None, samples_per_step=20, model=None, progress_bar=True):
+def posterior_predictive(trace, n_samples=None, samples_per_step=20, model=None, progress_bar=True):
     """Draw posterior predictive samples by exact ancestral sampling.
 
     Parameters
@@ -1185,7 +1148,7 @@ def posterior_predicative(trace, n_samples=None, samples_per_step=20, model=None
 
     Returns
     -------
-    PredicativeResult
+    PredictiveResult
         Object containing predictive draws with shape ``(n_samples, samples_per_step, *predictive_shape)``.
 
     Notes
@@ -1200,7 +1163,7 @@ def posterior_predicative(trace, n_samples=None, samples_per_step=20, model=None
     """
     if trace is None:
         raise ValueError(
-            "trace must be provided to posterior_predicative. "
+            "trace must be provided to posterior_predictive. "
             "For point estimates (such as after find_map), pass model.point_trace()."
         )
     model = get_active_model() if model is None else model
@@ -1281,7 +1244,7 @@ class _MCMCFallback:
     def __init__(self, parameter, warmup=20):
         self.parameter = parameter
         self.warmup = warmup
-        self.sampler = _decide_predicative_step(parameter)
+        self.sampler = _decide_predictive_step(parameter)
         self.state_space = parameter.distribution.transformed_state_space
 
     def draw(self, n, shape, dtype):
@@ -1350,14 +1313,14 @@ def _ancestral_predictive(model, n_draws, samples_per_step, parameter_values, pr
                 fallbacks[parameter.name] = _MCMCFallback(parameter)
             return fallbacks[parameter.name].draw(n, shape, dtype).to(dtype)
 
-        predicative_samples = {
+        predictive_samples = {
             # Predictive draws are collected on the CPU, like the traces of sample().
             parameter.name: torch.empty(size=(n_draws, samples_per_step, *parameter.predictive_shape), dtype=parameter.observed_values.dtype, device="cpu")
             for parameter in observed_order
         }
         # Likelihoods with a latent function (GPs) also report their latent draws.
         gp_observed = [parameter for parameter in observed_order if getattr(parameter.distribution, "_records_latent", False)]
-        predicative_gp_samples = {
+        predictive_gp_samples = {
             parameter.name: torch.empty(
                 size=(n_draws, samples_per_step, *parameter.predictive_shape),
                 dtype=parameter.observed_values.dtype,
@@ -1372,17 +1335,17 @@ def _ancestral_predictive(model, n_draws, samples_per_step, parameter_values, pr
             if latent is None:
                 complete_gp_samples[parameter.name] = False
             else:
-                predicative_gp_samples[parameter.name][index] = latent.detach().to(device="cpu", dtype=predicative_gp_samples[parameter.name].dtype)
+                predictive_gp_samples[parameter.name][index] = latent.detach().to(device="cpu", dtype=predictive_gp_samples[parameter.name].dtype)
         prior_trace = {parameter.name: [] for parameter in random_order}
         prior_det_trace = {name: [] for name in model.deterministic_params}
-        predicative_det_samples = {name: [] for name in model.deterministic_params}
+        predictive_det_samples = {name: [] for name in model.deterministic_params}
 
         saved_values = {name: parameter.unconstrained_value for name, parameter in latents.items()}
         saved_observed = {parameter.name: parameter._observed_values for parameter in observed_order}
 
         _progress_bar = tqdm(
             range(n_draws),
-            desc="Prior predicative sampling" if prior else "Predicative sampling",
+            desc="Prior predictive sampling" if prior else "Predictive sampling",
             bar_format=r"{desc}: {percentage:3.0f}% | {bar} | {n_fmt}/{total} | {elapsed}<{remaining}> | {rate_fmt}"
         ) if progress_bar else range(n_draws)
     except BaseException:
@@ -1403,15 +1366,15 @@ def _ancestral_predictive(model, n_draws, samples_per_step, parameter_values, pr
                 for name, value in parameter_values(i).items():
                     latents[name].set_unconstrained_value(value)
                 for name, parameter in model.deterministic_params.items():
-                    predicative_det_samples[name].append(torch.as_tensor(parameter.constrained_value).detach().clone().cpu())
+                    predictive_det_samples[name].append(torch.as_tensor(parameter.constrained_value).detach().clone().cpu())
 
             if not chained:
                 for parameter in observed_order:
-                    samples = predicative_samples[parameter.name]
-                    if parameter.name in predicative_gp_samples:
+                    samples = predictive_samples[parameter.name]
+                    if parameter.name in predictive_gp_samples:
                         parameter.distribution._last_latent_samples = None
                     samples[i] = draw(parameter, samples_per_step, parameter.predictive_shape, samples.dtype)
-                    if parameter.name in predicative_gp_samples:
+                    if parameter.name in predictive_gp_samples:
                         record_latent(parameter, i)
                 continue
 
@@ -1421,12 +1384,12 @@ def _ancestral_predictive(model, n_draws, samples_per_step, parameter_values, pr
             try:
                 for j in range(samples_per_step):
                     for parameter in observed_order:
-                        samples = predicative_samples[parameter.name]
-                        if parameter.name in predicative_gp_samples:
+                        samples = predictive_samples[parameter.name]
+                        if parameter.name in predictive_gp_samples:
                             parameter.distribution._last_latent_samples = None
                         value = draw(parameter, 1, parameter.predictive_shape, samples.dtype)[0]
                         samples[i, j] = value
-                        if parameter.name in predicative_gp_samples:
+                        if parameter.name in predictive_gp_samples:
                             record_latent(parameter, (i, slice(j, j + 1)))
                         if parameter.name in replicated_parents:
                             parameter.observed_values = value
@@ -1442,9 +1405,9 @@ def _ancestral_predictive(model, n_draws, samples_per_step, parameter_values, pr
             parameter._observed_values = saved_observed[parameter.name]
 
     det_samples = {}
-    if not prior and predicative_det_samples:
+    if not prior and predictive_det_samples:
         det_samples = {
-            name: torch.stack(values, dim=0) for name, values in predicative_det_samples.items() if values
+            name: torch.stack(values, dim=0) for name, values in predictive_det_samples.items() if values
         }
     elif prior and prior_det_trace:
         det_samples = {
@@ -1456,13 +1419,21 @@ def _ancestral_predictive(model, n_draws, samples_per_step, parameter_values, pr
         if not complete_gp_samples[parameter.name]:
             continue
         gp_name = parameter.distribution.name
-        taken = gp_name in predicative_samples or gp_name in det_samples
-        det_samples[f"{gp_name}_latent" if taken else gp_name] = predicative_gp_samples[parameter.name]
-    result = PredicativeResult(predicative_samples, deterministic_samples=det_samples)
+        taken = gp_name in predictive_samples or gp_name in det_samples
+        det_samples[f"{gp_name}_latent" if taken else gp_name] = predictive_gp_samples[parameter.name]
+    result = PredictiveResult(predictive_samples, deterministic_samples=det_samples)
     if prior:
         trace = {name: torch.stack(values, dim=0).unsqueeze(0) for name, values in prior_trace.items() if values}
         det_trace = {name: torch.stack(values, dim=0).unsqueeze(0) for name, values in prior_det_trace.items() if values}
-        result.prior = SamplingResult(trace, [0], [[]], [[]], deterministic_trace=det_trace)
+        result.prior = SamplingResult(
+            trace,
+            [0],
+            [[]],
+            [[]],
+            deterministic_trace=det_trace,
+            coords=getattr(model, "coords", None),
+            dims=getattr(model, "dims", None),
+        )
     return result
 
 def _init_theta(state_space, shape, dtype, device=None):
@@ -1472,7 +1443,7 @@ def _init_theta(state_space, shape, dtype, device=None):
         first_value = next(iter(state_space))
         return first_value * torch.ones(shape, dtype=dtype, device=device)
 
-def _decide_predicative_step(parameter):
+def _decide_predictive_step(parameter):
     state_space = parameter.distribution.transformed_state_space
 
     def log_target(x):

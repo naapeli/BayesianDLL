@@ -522,7 +522,7 @@ def test_vectorized_result_structure_and_downstream_tools():
     assert all(t.device.type == "cpu" for t in result.trace.values())
     summary(result)
     loo(result)
-    predictive = model.posterior_predicative(result, n_samples=10, samples_per_step=3, progress_bar=False)
+    predictive = model.posterior_predictive(result, n_samples=10, samples_per_step=3, progress_bar=False)
     assert predictive["y"].shape == (10, 3, 5)
 
 

@@ -37,6 +37,10 @@ class RandomParameter(_OperatorMixin):
         :func:`~BayesianDLL.sample`.
     marginalize : bool, default False
         Sum (marginalize) the parameter out instead of sampling it.
+    dims : str or sequence of str, optional
+        Named dimensions referencing entries in the active model's ``coords``.
+        When ``shape`` is omitted and the distribution's natural shape does not
+        already cover ``dims``, the shape is inferred from ``model.coords``.
     **sampler_params
         Settings for the sampler of this parameter's block (e.g. ``delta=0.9``).
 
@@ -46,26 +50,71 @@ class RandomParameter(_OperatorMixin):
         Outside an active model, or if the distribution refers to a node not
         in the model.
     ValueError
-        With ``marginalize=True`` for a distribution without finite support.
+        With ``marginalize=True`` for a distribution without finite support,
+        or if ``dims`` names an unknown dimension or mismatches the shape.
     """
 
-    def __init__(self, name, distribution, initial_value=None, shape=None, sampler="auto", marginalize=False, **sampler_params):
+    def __init__(self, name, distribution, initial_value=None, shape=None, sampler="auto", marginalize=False, dims=None, **sampler_params):
         if marginalize:
             _check_enumerable(name, distribution)
+        model = get_active_model()
+        if model is None:
+            raise RuntimeError("One should select an active model before creating random variables.")
+
+        dims = model._validate_dims(name, dims)
+
         # Capture active plates at creation time
         self.plates = get_active_plates()
+        plate_shape = tuple(p.size for p in self.plates)
+        dist_event_shape = tuple(distribution.event_shape)
 
-        # Determine the event shape from distribution or explicit shape
+        # Determine the event shape from distribution, explicit shape, or dims
         if shape is not None:
             event_shape = (shape,) if isinstance(shape, int) else tuple(shape)
+            full_shape = plate_shape + event_shape
+            if dims:
+                model._validate_dims_shape(name, dims, full_shape, allow_trailing=True)
+        elif dims:
+            coord_shape = tuple(len(model.coords[d]) for d in dims)
+            if dist_event_shape == ():
+                if not plate_shape:
+                    event_shape = coord_shape
+                    full_shape = coord_shape
+                elif len(coord_shape) <= len(plate_shape):
+                    model._validate_dims_shape(name, dims, plate_shape, allow_trailing=True)
+                    event_shape = (1,)
+                    full_shape = plate_shape + event_shape
+                else:
+                    if coord_shape[:len(plate_shape)] != plate_shape:
+                        raise ValueError(
+                            f"Shape mismatch for '{name}' with dims={dims}: leading plate shape "
+                            f"{plate_shape} does not match coordinate sizes {coord_shape}."
+                        )
+                    event_shape = coord_shape[len(plate_shape):]
+                    full_shape = coord_shape
+            else:
+                natural_shape = plate_shape + dist_event_shape
+                if len(coord_shape) <= len(natural_shape):
+                    model._validate_dims_shape(name, dims, natural_shape, allow_trailing=True)
+                    event_shape = dist_event_shape
+                    full_shape = natural_shape
+                else:
+                    if (
+                        coord_shape[:len(plate_shape)] != plate_shape
+                        or coord_shape[-len(dist_event_shape):] != dist_event_shape
+                    ):
+                        raise ValueError(
+                            f"Shape mismatch for '{name}' with dims={dims}: coordinate sizes "
+                            f"{coord_shape} are incompatible with plate shape {plate_shape} and "
+                            f"distribution event shape {dist_event_shape}."
+                        )
+                    event_shape = coord_shape[len(plate_shape):]
+                    full_shape = coord_shape
         else:
-            event_shape = distribution.event_shape
+            event_shape = dist_event_shape
             if event_shape == ():
                 event_shape = (1,)  # minimum 1D for scalar distributions
-
-        # Compute the full value shape: plate_shape + event_shape
-        plate_shape = tuple(p.size for p in self.plates)
-        full_shape = plate_shape + event_shape
+            full_shape = plate_shape + event_shape
 
         if initial_value is None:
             dtype, device = _initial_dtype_and_device(distribution)
@@ -86,6 +135,7 @@ class RandomParameter(_OperatorMixin):
         self.name = name
         self.distribution = distribution
         self.event_shape = event_shape
+        self.dims = dims
         self.constrained_value = initial_value
         self.unconstrained_value = self.distribution.transform.forward(self.constrained_value)
         self.sampler = sampler
@@ -96,21 +146,19 @@ class RandomParameter(_OperatorMixin):
         self.marginalized = bool(marginalize)
         self.enumerated = self.marginalized
 
-        if get_active_model() is not None:
-            if self.enumerated:
-                get_active_model().enumerated_params[name] = self
-            else:
-                get_active_model().params[name] = self  # TODO: remove this once nodes of the graph are objects and not strings
-            get_active_model()._compiled = False
-            graph = get_active_model().graph
-            graph.add_node(self.name, type="random", enumerated=self.enumerated)
-            for parameter in self.distribution.parameters:
-                if parameter in graph:
-                    get_active_model().graph.add_edge(parameter, self.name)
-                else:
-                    raise RuntimeError(f"{self.name} depends on {parameter}, which is not in the computation graph of the model.")
+        if self.enumerated:
+            model.enumerated_params[name] = self
         else:
-            raise RuntimeError("One should select an active model before creating random variables.")
+            model.params[name] = self  # TODO: remove this once nodes of the graph are objects and not strings
+        model._register_dims(name, dims)
+        model._compiled = False
+        graph = model.graph
+        graph.add_node(self.name, type="random", enumerated=self.enumerated)
+        for parameter in self.distribution.parameters:
+            if parameter in graph:
+                model.graph.add_edge(parameter, self.name)
+            else:
+                raise RuntimeError(f"{self.name} depends on {parameter}, which is not in the computation graph of the model.")
 
     def set_unconstrained_value(self, unconstrained_value):
         """Set the value from the unconstrained space (the constrained value follows via the inverse transform)."""
@@ -170,6 +218,8 @@ class ObservedParameter(_OperatorMixin):
     sampler : str, default "auto"
         Sampler of the MCMC fallback used by the predictive functions when
         the distribution cannot be sampled directly.
+    dims : str or sequence of str, optional
+        Named dimensions referencing entries in the active model's ``coords``.
     **sampler_params
         Settings for that sampler.
 
@@ -177,35 +227,45 @@ class ObservedParameter(_OperatorMixin):
     the observations with the plate sizes resolved at call time.
     """
 
-    def __init__(self, name, distribution, observed_values, sampler="auto", **sampler_params):
+    def __init__(self, name, distribution, observed_values, sampler="auto", dims=None, **sampler_params):
+        model = get_active_model()
+        if model is None:
+            raise RuntimeError("One should select an active model before creating random variables.")
+
+        dims = model._validate_dims(name, dims)
+
         self.name = name
         self.distribution = distribution
         self.observed_values = observed_values
-        self.sampler = sampler  # for predicative sampling
+        self.sampler = sampler  # for predictive sampling
         self.sampler_params = sampler_params
         self.plates = get_active_plates()
+        self.dims = dims
+
+        if dims:
+            obs_shape = torch.as_tensor(self.observed_values).shape
+            model._validate_dims_shape(name, dims, obs_shape, allow_trailing=True)
+
         if hasattr(distribution, "_bind_observed"):
             distribution._bind_observed(self, self.observed_values)
 
-        if get_active_model() is not None:
-            get_active_model().observed_params[name] = self  # TODO: remove this once nodes of the graph are objects and not strings
-            get_active_model()._compiled = False
-            graph = get_active_model().graph
-            graph.add_node(self.name, type="observed")
-            if isinstance(self._observed_values, Data):
-                if get_active_model().data.get(self._observed_values.name) is not self._observed_values:
-                    raise RuntimeError("Observed data must belong to the active model.")
-                graph.add_edge(self._observed_values.name, self.name)
-            for parameter in self.distribution.parameters:
-                if parameter in graph:
-                    get_active_model().graph.add_edge(parameter, self.name)
-                else:
-                    raise RuntimeError(f"{self.name} depends on {parameter}, which is not in the computation graph of the model.")
-        else:
-            raise RuntimeError("One should select an active model before creating random variables.")
+        model.observed_params[name] = self  # TODO: remove this once nodes of the graph are objects and not strings
+        model._register_dims(name, dims)
+        model._compiled = False
+        graph = model.graph
+        graph.add_node(self.name, type="observed")
+        if isinstance(self._observed_values, Data):
+            if model.data.get(self._observed_values.name) is not self._observed_values:
+                raise RuntimeError("Observed data must belong to the active model.")
+            graph.add_edge(self._observed_values.name, self.name)
+        for parameter in self.distribution.parameters:
+            if parameter in graph:
+                model.graph.add_edge(parameter, self.name)
+            else:
+                raise RuntimeError(f"{self.name} depends on {parameter}, which is not in the computation graph of the model.")
 
     @classmethod
-    def _from_parts(cls, name, distribution, observed_values, plates=(), sampler="auto", sampler_params=None, instance=None):
+    def _from_parts(cls, name, distribution, observed_values, plates=(), sampler="auto", sampler_params=None, dims=None, instance=None):
         """Build an ObservedParameter without an active model.
 
         Nothing is registered and no graph edges are added; the caller is
@@ -219,6 +279,7 @@ class ObservedParameter(_OperatorMixin):
         self.sampler = sampler
         self.sampler_params = {} if sampler_params is None else dict(sampler_params)
         self.plates = list(plates)
+        self.dims = dims
         return self
 
     @classmethod
@@ -236,6 +297,7 @@ class ObservedParameter(_OperatorMixin):
             plates=copy.deepcopy(parameter.plates, memo),
             sampler=parameter.sampler,
             sampler_params=copy.deepcopy(parameter.sampler_params, memo),
+            dims=getattr(parameter, "dims", None),
             instance=instance,
         )
 
@@ -329,31 +391,43 @@ class DeterministicParameter(_OperatorMixin):
         tensors, passed to the functions in order.
     vjp_func : callable, optional
         Vector-Jacobian product, see above.
+    dims : str or sequence of str, optional
+        Named dimensions referencing entries in the active model's ``coords``.
     """
 
-    def __init__(self, name, forward_func, derivative_func=None, inputs=(), vjp_func=None):
+    def __init__(self, name, forward_func, derivative_func=None, inputs=(), vjp_func=None, dims=None):
         if derivative_func is None and vjp_func is None:
             raise TypeError("A DeterministicParameter needs derivative_func or vjp_func.")
+        model = get_active_model()
+        if model is None:
+            raise RuntimeError("One should select an active model before creating random variables.")
+
+        dims = model._validate_dims(name, dims)
+
         self.name = name
         self.forward_func = forward_func
         self.derivative_func = derivative_func
         self.vjp_func = vjp_func
         self.inputs = list(inputs)
-        self.owner_model = get_active_model()
+        self.owner_model = model
         self.plates = get_active_plates()
+        self.dims = dims
 
-        if get_active_model() is not None:
-            get_active_model().deterministic_params[name] = self  # TODO: remove this once nodes of the graph are objects and not strings
-            get_active_model()._compiled = False
-            graph = get_active_model().graph
-            graph.add_node(self.name, type="deterministic")
-            for parameter in self.inputs:
-                if parameter.name in graph:
-                    get_active_model().graph.add_edge(parameter.name, self.name)
-                else:
-                    raise RuntimeError(f"{self.name} depends on {parameter.name}, which is not in the computation graph of the model.")
-        else:
-            raise RuntimeError("One should select an active model before creating random variables.")
+        graph = model.graph
+        for parameter in self.inputs:
+            if parameter.name not in graph:
+                raise RuntimeError(f"{self.name} depends on {parameter.name}, which is not in the computation graph of the model.")
+
+        if dims:
+            val_shape = torch.as_tensor(self.constrained_value).shape
+            model._validate_dims_shape(name, dims, val_shape, allow_trailing=True)
+
+        model.deterministic_params[name] = self  # TODO: remove this once nodes of the graph are objects and not strings
+        model._register_dims(name, dims)
+        model._compiled = False
+        graph.add_node(self.name, type="deterministic")
+        for parameter in self.inputs:
+            model.graph.add_edge(parameter.name, self.name)
 
     #: A tensor that replaces the computed value while set (used by linearised Laplace predictions).
     _value_override = None

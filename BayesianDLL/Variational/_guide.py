@@ -63,6 +63,8 @@ def trace_from_values(model, values, n_chains, n_samples):
         {name: stack(draws) for name, draws in trace.items() if draws},
         [0] * n_chains, [[] for _ in range(n_chains)], [[] for _ in range(n_chains)],
         deterministic_trace={name: stack(draws) for name, draws in det_trace.items() if draws},
+        coords=getattr(model, "coords", None),
+        dims=getattr(model, "dims", None),
     )
 
 

@@ -2,32 +2,24 @@ r"""
 Kalman Smoother and Posterior State Trajectories
 ================================================
 
-In a linear-Gaussian state-space model,
+After fitting the noise scales of a linear-Gaussian
+:class:`~BayesianDLL.TimeSeries.TimeSeries` model, latent states
+:math:`\alpha_t` can be inferred in two ways:
 
-.. math::
+* :meth:`~BayesianDLL.TimeSeries.TimeSeries.smooth` runs the
+  Rauch-Tung-Striebel (RTS) smoother, returning filtered moments
+  :math:`p(\alpha_t \mid y_{1:t})` and full-sample smoothed moments
+  :math:`p(\alpha_t \mid y_{1:N})`. Conditioning on future data lets the
+  smoother bridge missing gaps cleanly.
+* :meth:`~BayesianDLL.TimeSeries.TimeSeries.sample_states` runs the
+  Durbin-Koopman simulation smoother, drawing joint state trajectories
+  :math:`\alpha_{1:N} \mid y_{1:N}, \theta` that preserve temporal
+  correlations across steps.
 
-    y_t = Z \alpha_t + \varepsilon_t, \quad \varepsilon_t \sim \mathcal{N}(0, H), \qquad
-    \alpha_{t+1} = T \alpha_t + R \eta_t, \quad \eta_t \sim \mathcal{N}(0, Q),
-
-there are two distinct ways to infer the latent state :math:`\alpha_t` after
-fitting the noise parameters:
-
-* :meth:`~BayesianDLL.TimeSeries.StateSpace.smooth` runs the
-  **Rauch-Tung-Striebel (RTS) smoother**, returning both the forward-filtered
-  moments :math:`p(\alpha_t \mid y_{1:t})` and the full-sample smoothed moments
-  :math:`p(\alpha_t \mid y_{1:N})`. Filtering only uses past and current data,
-  so uncertainty grows across missing observations and jumps when data resume;
-  smoothing conditions on future observations too and bridges gaps cleanly.
-* :meth:`~BayesianDLL.TimeSeries.StateSpace.sample_states` runs the
-  **Durbin-Koopman simulation smoother**, drawing exact joint posterior state
-  trajectories :math:`\alpha_{1:N} \mid y_{1:N}, \theta` across time (unlike
-  marginal smoothed intervals, each trajectory preserves temporal smoothness
-  and slope-level correlations).
-
-Here we fit a smooth-trend model (local linear trend with noise on the slope)
-to a series with a missing block of observations (``nan``), infer the scale
-parameters via NUTS, and compare filtered intervals, smoothed intervals, and
-joint state trajectory draws.
+Here we fit a smooth-trend model (:class:`~BayesianDLL.TimeSeries.Trend` +
+:class:`~BayesianDLL.TimeSeries.WhiteNoise`) to a series with missing
+(``nan``) observations and compare filtered intervals, smoothed intervals, and
+joint trajectory draws.
 """
 
 import matplotlib.pyplot as plt
@@ -36,19 +28,18 @@ import torch
 from BayesianDLL import Model, ObservedParameter, RandomParameter
 from BayesianDLL.Distributions import HalfNormal
 from BayesianDLL.Evaluation import summary
-from BayesianDLL.TimeSeries import StateSpace
+from BayesianDLL.TimeSeries import TimeSeries, Trend, WhiteNoise
 
 
 torch.manual_seed(5)
 dtype = torch.float64
 
 # %%
-# Simulate a local linear trend with missing observations
-# -------------------------------------------------------
+# Simulated smooth-trend series with a missing gap
+# ------------------------------------------------
 T_obs = 60
 sd_true = {"slope": 0.045, "obs": 0.55}
 transition = torch.tensor([[1.0, 1.0], [0.0, 1.0]], dtype=dtype)
-design = torch.tensor([[1.0, 0.0]], dtype=dtype)
 selection = torch.tensor([[0.0], [1.0]], dtype=dtype)
 
 state = torch.tensor([0.0, 0.12], dtype=dtype)
@@ -67,18 +58,16 @@ y_obs = torch.where(missing, torch.full_like(y, float("nan")), y)
 observed = ~missing
 
 # %%
-# Infer system noise scales with NUTS
-# -----------------------------------
+# Infer noise scales with NUTS
+# ----------------------------
 eye = torch.eye(2, dtype=dtype)
 with Model() as model:
-    slope_sd = RandomParameter("slope_sd", HalfNormal(0.5), shape=(1, 1))
-    obs_sd = RandomParameter("obs_sd", HalfNormal(2.0), shape=(1, 1))
-    Q = slope_sd ** 2
-    H = obs_sd ** 2
+    slope_sd = RandomParameter("slope_sd", HalfNormal(0.5))
+    obs_sd = RandomParameter("obs_sd", HalfNormal(2.0))
     ObservedParameter(
         "y",
-        StateSpace(transition, design, Q, observation_cov=H, selection=selection, init_cov=25.0 * eye),
-        y_obs.unsqueeze(-1),
+        TimeSeries(Trend(slope_scale=slope_sd, init_cov=25.0 * eye) + WhiteNoise(obs_sd)),
+        y_obs,
     )
 
 result = model.sample(100, 100, n_chains=2, max_depth=6, seed=1, chain_method="vectorized", progress_bar=False)
@@ -86,22 +75,17 @@ print(summary({"slope_sd": result["slope_sd"], "obs_sd": result["obs_sd"]}).to_s
 print(f"true values: slope_sd = {sd_true['slope']}, obs_sd = {sd_true['obs']}")
 
 # %%
-# RTS smoother and simulation smoother over posterior draws
-# ---------------------------------------------------------
+# RTS smoother and simulation smoother
+# ------------------------------------
 slope_draws = result["slope_sd"].reshape(-1)
 obs_draws = result["obs_sd"].reshape(-1)
 keep = torch.linspace(0, len(obs_draws) - 1, 80).long()
-posterior = StateSpace(
-    transition,
-    design,
-    (slope_draws[keep] ** 2).reshape(-1, 1, 1),
-    observation_cov=(obs_draws[keep] ** 2).reshape(-1, 1, 1),
-    selection=selection,
-    init_cov=25.0 * eye,
+posterior = TimeSeries(
+    Trend(slope_scale=slope_draws[keep], init_cov=25.0 * eye) + WhiteNoise(obs_draws[keep])
 )
 
-sm = posterior.smooth(y_obs.unsqueeze(-1))
-traj = posterior.sample_states(y_obs.unsqueeze(-1), n_samples=1)[0]  # (80, T_obs, 2)
+sm = posterior.smooth(y_obs)
+traj = posterior.sample_states(y_obs, n_samples=1)[0]  # (80, T_obs, 2)
 
 # Combine within-draw state covariance and between-draw mean variance (law of total variance).
 filt_mean = sm["filtered_mean"][..., 0].mean(0)
