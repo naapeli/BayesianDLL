@@ -4,6 +4,6 @@ from ._parameters import RandomParameter, ObservedParameter, DeterministicParame
 from ._plate import plate
 from .Deterministic import Linear
 from .Samplers import (
-    sample, prior_predicative, posterior_predicative, SamplingResult, PredicativeResult, sample_smc,
+    sample, prior_predictive, posterior_predictive, SamplingResult, PredictiveResult, sample_smc,
 )
-from .Variational import find_map, MAPResult, Guide, Group, BaseGuide, bbvi, elbo, laplace, LaplaceApproximation
+from .Variational import find_map, MAPResult, Guide, Group, BaseGuide, bbvi, elbo, em, EMResult, laplace, LaplaceApproximation

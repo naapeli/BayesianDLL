@@ -232,7 +232,7 @@ print(f"NUTS: {elapsed:.1f} s, divergences: {sum(trace.divergences)}, max R-hat:
 def probabilities(model, draws, points):
     model.data["x"].set_value(points)
     try:
-        pred = model.posterior_predicative(draws, samples_per_step=1, progress_bar=False)
+        pred = model.posterior_predictive(draws, samples_per_step=1, progress_bar=False)
         latent = pred["f"].reshape(-1, points.shape[0])
         return torch.sigmoid(latent)
     finally:
@@ -251,7 +251,7 @@ def usefulness(model, draws, z):
     near_data = (torch.cdist(z, x).min(dim=1).values < 0.25).double().mean().item()
     model.data["x"].set_value(z)
     try:
-        pred = model.posterior_predicative(draws, samples_per_step=1, progress_bar=False)
+        pred = model.posterior_predictive(draws, samples_per_step=1, progress_bar=False)
         f_at_z = pred["f"].reshape(-1, m).mean(0)
     finally:
         model.data["x"].set_value(x)
@@ -277,7 +277,7 @@ print(f"learned Z (NUTS): test accuracy {accuracy:.3f}, test log loss {log_loss:
 # %%
 # The predictive probability and its uncertainty
 # ----------------------------------------------
-# ``model.posterior_predicative`` evaluates ``f = K_*Z L⁻ᵀ v`` on a grid for
+# ``model.posterior_predictive`` evaluates ``f = K_*Z L⁻ᵀ v`` on a grid for
 # every NUTS draw. The left panel shows the posterior mean of
 # ``P(y = 1) = sigmoid(f)`` with the 0.5 decision boundary; grey segments join
 # inducing inputs that are partners across the boundary. The right panel

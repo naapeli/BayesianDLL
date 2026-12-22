@@ -1,6 +1,41 @@
+from itertools import product
 from warnings import warn
 
 import torch
+
+
+def _to_plain_coord(value):
+    if isinstance(value, torch.Tensor):
+        return value.item() if value.ndim == 0 else value
+    if hasattr(value, "item") and callable(value.item) and getattr(value, "ndim", 0) == 0:
+        return value.item()
+    return value
+
+
+def _normalize_coords_dict(coords):
+    if not coords:
+        return {}
+    out = {}
+    for k, vals in coords.items():
+        if isinstance(vals, torch.Tensor):
+            out[str(k)] = tuple(v.item() for v in vals)
+        elif hasattr(vals, "tolist") and hasattr(vals, "ndim"):
+            out[str(k)] = tuple(vals.tolist())
+        else:
+            out[str(k)] = tuple(_to_plain_coord(v) for v in vals)
+    return out
+
+
+def _normalize_dims_dict(dims):
+    if not dims:
+        return {}
+    out = {}
+    for k, v in dims.items():
+        if isinstance(v, str):
+            out[str(k)] = (v,)
+        elif v:
+            out[str(k)] = tuple(str(d) for d in v)
+    return out
 
 
 def _normalize_slice(s):
@@ -180,10 +215,15 @@ class SamplingResult:
         stage's mutation.
     kernel : str or None
         :func:`~BayesianDLL.sample_smc` only: the mutation kernel.
+    coords : dict[str, tuple]
+        Coordinate labels per dimension name.
+    dims : dict[str, tuple[str, ...]]
+        Dimension names per parameter name.
     """
 
     def __init__(self, trace, divergences, acceptance_probabilities, step_sizes, deterministic_trace=None, sample_stats=None, enumerated_probs=None, log_likelihood=None, log_likelihood_unavailable=None,
-                 log_marginal_likelihood=None, beta_schedule=None, stage_ess=None, stage_acceptance=None, kernel=None):
+                 log_marginal_likelihood=None, beta_schedule=None, stage_ess=None, stage_acceptance=None, kernel=None,
+                 coords=None, dims=None):
         self.trace = trace
         self.divergences = divergences
         self.acceptance_probabilities = acceptance_probabilities
@@ -206,6 +246,8 @@ class SamplingResult:
         self.stage_ess = stage_ess
         self.stage_acceptance = stage_acceptance
         self.kernel = kernel
+        self.coords = _normalize_coords_dict(coords)
+        self.dims = _normalize_dims_dict(dims)
 
     def __getitem__(self, key):
         if key in self.trace:
@@ -223,6 +265,117 @@ class SamplingResult:
 
     def items(self):
         return {**self.trace, **self.deterministic_trace}.items()
+
+    def format_index(self, name: str, idx: int | tuple[int, ...]) -> str:
+        """Format index ``idx`` of parameter ``name`` using coordinate labels when available."""
+        if isinstance(idx, int):
+            idx = (idx,)
+        else:
+            idx = tuple(idx)
+        if len(idx) == 0:
+            return name
+        param_dims = self.dims.get(name)
+        parts = []
+        for axis, i in enumerate(idx):
+            label = None
+            if param_dims is not None and axis < len(param_dims):
+                coord_vals = self.coords.get(param_dims[axis])
+                if coord_vals is not None and 0 <= i < len(coord_vals):
+                    label = str(coord_vals[i])
+            parts.append(str(i) if label is None else label)
+        return f"{name}[{','.join(parts)}]"
+
+    def coord_labels(self, name: str) -> list[tuple[tuple[int, ...], str]]:
+        """Return ``[(idx, label), ...]`` for every scalar component of ``name``."""
+        tensor = self[name]
+        extra_shape = tensor.shape[2:] if tensor.ndim >= 2 else ()
+        if not extra_shape:
+            return [((), name)]
+        return [(idx, self.format_index(name, idx)) for idx in product(*(range(d) for d in extra_shape))]
+
+    def sel(self, name: str, **coord_selectors) -> torch.Tensor:
+        """Select draws of ``name`` by coordinate labels along named dimensions.
+
+        Parameters
+        ----------
+        name : str
+            Parameter or deterministic node name.
+        **coord_selectors
+            ``dim=label`` (drops the axis) or ``dim=[label1, label2, ...]``
+            (keeps the axis in the given order).
+
+        Returns
+        -------
+        torch.Tensor
+            Selected draws of shape ``(n_chains, n_samples, ...)``.
+        """
+        tensor = self[name]
+        if not coord_selectors:
+            return tensor
+        param_dims = self.dims.get(name)
+        if not param_dims:
+            raise ValueError(
+                f"Parameter '{name}' has no named dimensions; cannot select by coordinates {list(coord_selectors)}."
+            )
+
+        selections = []
+        for dim_name, selector in coord_selectors.items():
+            if dim_name not in param_dims:
+                raise ValueError(f"Dimension '{dim_name}' is not in dims of '{name}' ({param_dims}).")
+            if dim_name not in self.coords:
+                raise ValueError(f"No coordinate labels found for dimension '{dim_name}'.")
+            coord_vals = self.coords[dim_name]
+            axis = 2 + param_dims.index(dim_name)
+
+            if isinstance(selector, torch.Tensor):
+                if selector.ndim == 0:
+                    selector = selector.item()
+                    is_multi = False
+                else:
+                    selector = [v.item() for v in selector.reshape(-1)]
+                    is_multi = True
+            elif hasattr(selector, "ndim") and hasattr(selector, "tolist"):
+                if selector.ndim == 0:
+                    selector = selector.item()
+                    is_multi = False
+                else:
+                    selector = list(selector.reshape(-1).tolist())
+                    is_multi = True
+            elif isinstance(selector, (list, tuple, range)) and selector not in coord_vals:
+                is_multi = True
+            else:
+                is_multi = False
+
+            if is_multi:
+                indices = []
+                for lbl in selector:
+                    try:
+                        indices.append(coord_vals.index(lbl))
+                    except ValueError as exc:
+                        raise KeyError(
+                            f"Coordinate label {lbl!r} not found in dimension '{dim_name}' "
+                            f"(available: {coord_vals})."
+                        ) from exc
+                selections.append((axis, True, indices))
+            else:
+                try:
+                    pos = coord_vals.index(selector)
+                except ValueError as exc:
+                    raise KeyError(
+                        f"Coordinate label {selector!r} not found in dimension '{dim_name}' "
+                        f"(available: {coord_vals})."
+                    ) from exc
+                selections.append((axis, False, pos))
+
+        # Apply from highest axis to lowest so dropping an axis never shifts lower axes.
+        out = tensor
+        for axis, is_multi, target in sorted(selections, key=lambda item: item[0], reverse=True):
+            if is_multi:
+                idx_tensor = torch.tensor(target, dtype=torch.long, device=out.device)
+                out = out.index_select(axis, idx_tensor)
+            else:
+                out = out.select(axis, target)
+        return out
 
     def thin(self, step: int | slice = 1) -> "SamplingResult":
         """A new result keeping every ``step``-th draw (or the draws selected by a slice) of every chain.
@@ -252,6 +405,8 @@ class SamplingResult:
             stage_ess=None if self.stage_ess is None else list(self.stage_ess),
             stage_acceptance=None if self.stage_acceptance is None else list(self.stage_acceptance),
             kernel=self.kernel,
+            coords=self.coords,
+            dims=self.dims,
         )
 
     def summary(self, hdi_prob=0.94, ci_kind="eti", round_to=3, include_deterministic=False):
@@ -411,6 +566,8 @@ class SamplingResult:
             "stage_ess": None if self.stage_ess is None else [float(e) for e in self.stage_ess],
             "stage_acceptance": None if self.stage_acceptance is None else [float(a) for a in self.stage_acceptance],
             "kernel": None if self.kernel is None else str(self.kernel),
+            "coords": {str(k): [_to_plain_coord(v) for v in vals] for k, vals in self.coords.items()},
+            "dims": {str(k): [str(d) for d in dims] for k, dims in self.dims.items()},
         }
         torch.save(payload, path)
 
@@ -451,6 +608,8 @@ class SamplingResult:
             stage_ess=payload.get("stage_ess"),
             stage_acceptance=payload.get("stage_acceptance"),
             kernel=payload.get("kernel"),
+            coords=payload.get("coords"),
+            dims=payload.get("dims"),
         )
 
     def __repr__(self):
@@ -458,7 +617,7 @@ class SamplingResult:
         return f"SamplingResult(params={params}, divergences={self.divergences})"
 
 
-class PredicativeResult:
+class PredictiveResult:
     """Predictive draws of shape ``(n_samples, samples_per_step, *predictive_shape)`` per observed node.
 
     Attributes
@@ -472,7 +631,7 @@ class PredicativeResult:
         name (``(n_samples, samples_per_step, *predictive_shape)``).
     prior : SamplingResult or None
         The prior draws of the model parameters (one chain) for results of
-        ``prior_predicative``.
+        ``prior_predictive``.
 
     Indexing (``result[name]``) and ``name in result`` cover both ``samples``
     and ``deterministic``.
@@ -508,7 +667,7 @@ class PredicativeResult:
     def __len__(self):
         return len(self.samples)
 
-    def thin(self, step: int | slice = 1, dim: int | tuple[int, ...] = 1) -> "PredicativeResult":
+    def thin(self, step: int | slice = 1, dim: int | tuple[int, ...] = 1) -> "PredictiveResult":
         """Keep every ``step``-th entry (an int >= 1 or a slice) along ``dim``.
 
         ``dim=1`` thins the replications per parameter draw, ``dim=0`` the
@@ -545,7 +704,7 @@ class PredicativeResult:
                     thinned_det[name] = val[:, s] if is_replicated else val
                 elif dim in ((0, 1), (1, 0)):
                     thinned_det[name] = val[s, s] if is_replicated else val[s]
-        return PredicativeResult(thinned, prior=prior, deterministic_samples=thinned_det)
+        return PredictiveResult(thinned, prior=prior, deterministic_samples=thinned_det)
 
     def __repr__(self):
-        return f"PredicativeResult(samples={list(self.samples.keys())})"
+        return f"PredictiveResult(samples={list(self.samples.keys())})"

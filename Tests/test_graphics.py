@@ -3,8 +3,8 @@ import numpy as np
 import pytest
 import torch
 
-from BayesianDLL.Evaluation.Graphics import plot_model, plot_posterior, plot_predicative_distribution
-from BayesianDLL.Samplers import PredicativeResult, SamplingResult
+from BayesianDLL.Evaluation.Graphics import plot_model, plot_posterior, plot_predictive_distribution
+from BayesianDLL.Samplers import PredictiveResult, SamplingResult
 
 
 def test_plot_model_draws_dependency_graph(normal_model):
@@ -159,11 +159,11 @@ def test_plot_posterior_rejects_invalid_variable_selection():
 @pytest.mark.parametrize("method", ["hist", "kde"])
 @pytest.mark.parametrize("kind", ["pdf", "cdf"])
 def test_predictive_plots(method, kind):
-    result = PredicativeResult({"data": torch.randn(3, 30, 1)})
-    plot_predicative_distribution(result, data=torch.randn(50), method=method, kind=kind, bins=10)
+    result = PredictiveResult({"data": torch.randn(3, 30, 1)})
+    plot_predictive_distribution(result, data=torch.randn(50), method=method, kind=kind, bins=10)
     lines = plt.gca().lines
     assert len(lines) == 5  # three conditional curves, mean, and observations
-    assert {line.get_label() for line in lines} >= {"Predicative mean", "Observed"}
+    assert {line.get_label() for line in lines} >= {"Predictive mean", "Observed"}
     if kind == "cdf":
         for line in lines:
             values = line.get_ydata()
@@ -175,7 +175,7 @@ def test_predictive_plots(method, kind):
 @pytest.mark.parametrize("kwargs", [{"kind": "invalid"}, {"method": "invalid"}])
 def test_predictive_plot_rejects_invalid_options(kwargs):
     with pytest.raises(ValueError, match="should be in"):
-        plot_predicative_distribution(PredicativeResult({}), **kwargs)
+        plot_predictive_distribution(PredictiveResult({}), **kwargs)
 
 
 def test_posterior_plot_rejects_invalid_method():
@@ -203,10 +203,10 @@ def test_posterior_plot_rejects_wrong_number_of_axes():
 
 
 def test_predictive_plot_uses_supplied_axis():
-    result = PredicativeResult({"data": torch.randn(3, 30, 1)})
+    result = PredictiveResult({"data": torch.randn(3, 30, 1)})
     _, supplied_ax = plt.subplots()
 
-    returned_ax = plot_predicative_distribution(result, ax=supplied_ax)
+    returned_ax = plot_predictive_distribution(result, ax=supplied_ax)
 
     assert returned_ax is supplied_ax
     assert supplied_ax.lines

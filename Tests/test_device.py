@@ -148,8 +148,8 @@ def scenario_laplace(device, dtype):
 def scenario_predictive(device, dtype):
     model = regression_model().to(device, dtype)
     result = _sample(model)
-    predictive = model.posterior_predicative(result, n_samples=5, samples_per_step=2, progress_bar=False)
-    prior = model.prior_predicative(n_samples=5, samples_per_step=2, progress_bar=False)
+    predictive = model.posterior_predictive(result, n_samples=5, samples_per_step=2, progress_bar=False)
+    prior = model.prior_predictive(n_samples=5, samples_per_step=2, progress_bar=False)
     return [predictive["y"], prior["y"]]
 
 

@@ -101,7 +101,7 @@ for label, current in (("dense", dense_model), ("Hilbert space", hilbert_model))
 # %%
 # Latent function and probabilities
 # ---------------------------------
-# ``model.posterior_predicative`` extends every posterior draw of ``f`` to new
+# ``model.posterior_predictive`` extends every posterior draw of ``f`` to new
 # inputs: the dense GP by conditioning on the sampled training values, the
 # Hilbert-space GP by evaluating its basis. Pushing the draws through the
 # sigmoid gives the posterior of the success probability; the band is wide
@@ -122,10 +122,10 @@ bands = {}
 for label, current, inputs in (("dense", dense_model, dense_inputs), ("Hilbert space", hilbert_model, hilbert_inputs)):
     thinned = traces[label].thin(2)
     inputs.set_value(grid)
-    latent = current.posterior_predicative(thinned, samples_per_step=2, progress_bar=False)["f"].reshape(-1, grid.numel())
+    latent = current.posterior_predictive(thinned, samples_per_step=2, progress_bar=False)["f"].reshape(-1, grid.numel())
     bands[label] = (torch.quantile(latent, levels, dim=0), torch.quantile(torch.sigmoid(latent), levels, dim=0))
     inputs.set_value(x_test)
-    latent_test = current.posterior_predicative(thinned, samples_per_step=2, progress_bar=False)["f"].reshape(-1, x_test.numel())
+    latent_test = current.posterior_predictive(thinned, samples_per_step=2, progress_bar=False)["f"].reshape(-1, x_test.numel())
     probability = torch.sigmoid(latent_test).mean(0)
     rmse = (probability - torch.sigmoid(true_log_odds(x_test))).square().mean().sqrt()
     log_loss = -(y_test * probability.log() + (1 - y_test) * (1 - probability).log()).mean()

@@ -143,8 +143,11 @@ def summary(
                 mcse_m = float(mcse_mean_dict[name].item())
                 mcse_s = float(mcse_sd_dict[name].item())
             else:
-                idx_str = ",".join(str(i) for i in idx)
-                row_label = f"{name}[{idx_str}]"
+                if hasattr(result, "format_index"):
+                    row_label = result.format_index(name, idx)
+                else:
+                    idx_str = ",".join(str(i) for i in idx)
+                    row_label = f"{name}[{idx_str}]"
                 slicing = (slice(None), slice(None)) + idx
                 feat_chains = ary_np[slicing]
                 ess_b = float(ess_bulk_dict[name][idx].item())

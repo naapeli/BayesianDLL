@@ -89,14 +89,14 @@ print(f"sampling: {elapsed:.1f} s, divergences: {sum(trace.divergences)}, max R-
 # %%
 # Posterior predictive fit
 # ------------------------
-# ``model.posterior_predicative`` conditions the GP on the observations for every
+# ``model.posterior_predictive`` conditions the GP on the observations for every
 # posterior draw of the hyperparameters, so the band includes both the
 # uncertainty about ``f`` and about the kernel. The right panels show what the
 # data taught us about the period and the noise level.
 
 grid = torch.linspace(-0.2, 5.5, 240, dtype=torch.float64)
 inputs.set_value(grid)
-draws = model.posterior_predicative(trace.thin(4), samples_per_step=3, progress_bar=False)["f"].reshape(-1, grid.numel())
+draws = model.posterior_predictive(trace.thin(4), samples_per_step=3, progress_bar=False)["f"].reshape(-1, grid.numel())
 lower, median, upper = torch.quantile(draws, torch.tensor([0.05, 0.5, 0.95], dtype=draws.dtype), dim=0)
 
 fig = plt.figure(figsize=(12, 5), layout="constrained")

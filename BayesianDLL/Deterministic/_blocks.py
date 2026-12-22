@@ -75,7 +75,7 @@ class _Block(DeterministicParameter):
 
     _non_differentiable = ()  # argument positions that never receive a gradient
 
-    def __init__(self, name, args):
+    def __init__(self, name, args, dims=None):
         args = list(args)
         for i, arg in enumerate(args):
             if not (
@@ -110,7 +110,7 @@ class _Block(DeterministicParameter):
         )
         self.variational_parameters = {arg.name: arg for arg in args if isinstance(arg, VariationalParameter)}
         derivative = self._derivative_from_nodes if type(self)._local is not _Block._local else None
-        super().__init__(name, self._forward_from_nodes, derivative, nodes, vjp_func=self._vjp_from_nodes)
+        super().__init__(name, self._forward_from_nodes, derivative, nodes, vjp_func=self._vjp_from_nodes, dims=dims)
 
     # ------------------------------------------------------------ plumbing
     def _values(self, node_values):
@@ -241,10 +241,10 @@ class Add(_ElementwiseBlock):
         Inputs to add.
     """
 
-    def __init__(self, name, *inputs):
+    def __init__(self, name, *inputs, dims=None):
         if len(inputs) < 1:
             raise ValueError("Add needs at least one input.")
-        super().__init__(name, inputs)
+        super().__init__(name, inputs, dims=dims)
 
     def _compute(self, values):
         out = values[0]
@@ -269,8 +269,8 @@ class Subtract(_ElementwiseBlock):
         Subtrahend tensor.
     """
 
-    def __init__(self, name, a, b):
-        super().__init__(name, [a, b])
+    def __init__(self, name, a, b, dims=None):
+        super().__init__(name, [a, b], dims=dims)
 
     def _compute(self, values):
         return values[0] - values[1]
@@ -290,10 +290,10 @@ class Multiply(_ElementwiseBlock):
         Inputs to multiply.
     """
 
-    def __init__(self, name, *inputs):
+    def __init__(self, name, *inputs, dims=None):
         if len(inputs) < 1:
             raise ValueError("Multiply needs at least one input.")
-        super().__init__(name, inputs)
+        super().__init__(name, inputs, dims=dims)
 
     def _compute(self, values):
         out = values[0]
@@ -329,8 +329,8 @@ class Divide(_ElementwiseBlock):
         Denominator tensor.
     """
 
-    def __init__(self, name, a, b):
-        super().__init__(name, [a, b])
+    def __init__(self, name, a, b, dims=None):
+        super().__init__(name, [a, b], dims=dims)
 
     def _compute(self, values):
         return values[0] / values[1]
@@ -353,8 +353,8 @@ class Power(_ElementwiseBlock):
         Exponent tensor :math:`b`.
     """
 
-    def __init__(self, name, base, exponent):
-        super().__init__(name, [base, exponent])
+    def __init__(self, name, base, exponent, dims=None):
+        super().__init__(name, [base, exponent], dims=dims)
 
     def _compute(self, values):
         return torch.pow(values[0], values[1])
@@ -393,8 +393,8 @@ class Affine(_ElementwiseBlock):
         Scale parameter.
     """
 
-    def __init__(self, name, x, loc=0.0, scale=1.0):
-        super().__init__(name, [x, loc, scale])
+    def __init__(self, name, x, loc=0.0, scale=1.0, dims=None):
+        super().__init__(name, [x, loc, scale], dims=dims)
 
     def _compute(self, values):
         x, loc, scale = values
@@ -420,14 +420,14 @@ class Elementwise(_ElementwiseBlock):
         Elementwise("y", lambda x: x ** 3, lambda x: (3 * x ** 2,), x)
     """
 
-    def __init__(self, name, fn, dfn, *inputs):
+    def __init__(self, name, fn, dfn, *inputs, dims=None):
         if not callable(fn) or not callable(dfn):
             raise TypeError("fn and dfn must be callable.")
         if len(inputs) < 1:
             raise ValueError("Elementwise needs at least one input.")
         self.fn = fn
         self.dfn = dfn
-        super().__init__(name, inputs)
+        super().__init__(name, inputs, dims=dims)
 
     def _compute(self, values):
         return self.fn(*values)
@@ -1011,8 +1011,8 @@ class MatMul(_Block):
         Second tensor :math:`B`.
     """
 
-    def __init__(self, name, a, b):
-        super().__init__(name, [a, b])
+    def __init__(self, name, a, b, dims=None):
+        super().__init__(name, [a, b], dims=dims)
 
     def _values(self, node_values):
         a, b = super()._values(node_values)

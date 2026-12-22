@@ -1,27 +1,20 @@
 r"""
-Random Walk and Autoregressive Priors over a Series
-===================================================
+Random Walk and Autoregressive Priors
+=====================================
 
-:class:`~BayesianDLL.TimeSeries.GaussianRandomWalk` and
-:class:`~BayesianDLL.TimeSeries.AR` are distributions over a whole
-series, so a latent series ``x`` is a single parameter,
-``RandomParameter("x", GaussianRandomWalk(sigma, n_steps=T))``, whose joint density
-and gradient are exact. Their parameters (here the step scale) are
-learned together with the series.
+:class:`~BayesianDLL.TimeSeries.TimeSeries` with
+:class:`~BayesianDLL.TimeSeries.Level` or :class:`~BayesianDLL.TimeSeries.AR`
+defines a joint Gaussian distribution over an entire series, so it can serve
+either as a prior on a latent trajectory or as the likelihood of observed data:
 
-* A *random walk*, :math:`x_t \sim \mathcal{N}(x_{t-1}, \sigma^2)`, is a prior for a
-  smooth latent trend. Here it is the log-rate of Poisson counts, so the
-  observations are not Gaussian and the series cannot be filtered exactly.
-* An *AR(2) process*, :math:`x_t - \mu = \phi_1 (x_{t-1} - \mu) + \phi_2 (x_{t-2} - \mu) + \sigma \varepsilon_t`,
-  is used as the exact likelihood of an observed series. Its first two values
-  come from the stationary distribution (``init="stationary"``), so the
-  density is proper and could equally serve as a prior. The coefficients are
-  parameterised through partial autocorrelations by
-  :class:`~BayesianDLL.Deterministic.StationaryAR`, which keeps every draw
-  stationary.
-
-The latent random-walk rate is recovered with a 90% band; for the AR(2) series
-the posterior of the coefficients is shown inside the stationary triangle.
+* **Random walk prior**: :math:`x_t \sim \mathcal{N}(x_{t-1}, \sigma^2)` models
+  a smooth latent log-rate for Poisson counts, where non-Gaussian observations
+  require sampling :math:`x_{1:T}` jointly with :math:`\sigma`.
+* **AR(2) likelihood**:
+  :math:`x_t - \mu = \phi_1 (x_{t-1} - \mu) + \phi_2 (x_{t-2} - \mu) + \sigma \varepsilon_t`
+  is fitted directly to an observed series, using
+  :class:`~BayesianDLL.Deterministic.StationaryAR` to keep every draw inside
+  the stationary region.
 """
 
 import matplotlib.pyplot as plt
@@ -31,7 +24,7 @@ from BayesianDLL import Model, ObservedParameter, RandomParameter
 from BayesianDLL.Deterministic import Exp, StationaryAR
 from BayesianDLL.Distributions import HalfNormal, Normal, Poisson, Uniform
 from BayesianDLL.Evaluation import summary
-from BayesianDLL.TimeSeries import AR, GaussianRandomWalk
+from BayesianDLL.TimeSeries import AR, Constant, Level, TimeSeries
 
 torch.manual_seed(3)
 dtype = torch.float64
@@ -39,9 +32,8 @@ dtype = torch.float64
 # %%
 # Poisson counts with a random-walk log-rate
 # ------------------------------------------
-# The true log-rate is a smooth curve and the counts are Poisson around its
-# exponential. The random walk only encodes that neighbouring values are close;
-# the data decide the shape.
+# A random-walk prior smooths the latent log-rate underlying observed Poisson
+# counts while learning the step scale ``sigma``.
 T = 60
 t = torch.arange(T, dtype=dtype)
 log_rate_true = 3.5 + 0.8 * torch.sin(t / 18.0) + 0.3 * torch.sin(t / 5.0)
@@ -49,7 +41,7 @@ counts = torch.poisson(torch.exp(log_rate_true))
 
 with Model() as walk_model:
     sigma = RandomParameter("sigma", HalfNormal(0.5))
-    x = RandomParameter("x", GaussianRandomWalk(sigma, init_sigma=3.0, n_steps=T))
+    x = RandomParameter("x", TimeSeries(Level(sigma, init_scale=3.0), n_steps=T))
     rate = Exp("rate", x)
     ObservedParameter("counts", Poisson(rate), counts)
 
@@ -62,24 +54,21 @@ print(f"root-mean-square error of the log-rate: {((log_rate.mean(0) - log_rate_t
       f"true log-rate inside the 90% band at {100 * inside:.0f}% of the times")
 
 # %%
-# An AR(2) series with a stationary start
-# ---------------------------------------
-# A quasi-periodic AR(2) series is observed directly, so the series itself is
-# the value of the ``AR`` distribution and the likelihood is the
-# exact joint density of all ``T`` values, including the stationary
-# distribution of the first two. The coefficients, the innovation scale and the
-# mean are inferred.
+# Stationary AR(2) series
+# -----------------------
+# Infer the autoregressive coefficients, innovation scale, and mean directly
+# from an observed quasi-periodic AR(2) series.
 T_ar = 150
 phi_true = torch.tensor([1.2, -0.6], dtype=dtype)
 sigma_true, mu_true = 0.6, 1.0
-y = AR(phi_true, sigma_true, mu_true, n_steps=T_ar).sample(1)[0]
+y = TimeSeries(AR(phi_true, sigma_true) + Constant(mu_true), n_steps=T_ar).sample(1)[0]
 
 with Model() as ar_model:
     pacf = RandomParameter("pacf", Uniform(-1.0, 1.0), shape=2)
     phi = StationaryAR("phi", pacf)
     sigma = RandomParameter("sigma", HalfNormal(1.0))
     mu = RandomParameter("mu", Normal(0.0, 3.0))
-    ObservedParameter("y", AR(phi, sigma, mu), y)
+    ObservedParameter("y", TimeSeries(AR(phi, sigma) + Constant(mu)), y)
 
 ar = ar_model.sample(150, 150, n_chains=2, max_depth=6, seed=2, chain_method="vectorized", progress_bar=False)
 print(summary({"phi": ar["phi"], "sigma": ar["sigma"], "mu": ar["mu"]}).to_string())

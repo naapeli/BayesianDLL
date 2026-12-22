@@ -4,6 +4,7 @@ from ._mcse import mcse
 from ._summary import summary
 from ._bfmi import bfmi
 from ._diagnostics import check_diagnostics, DiagnosticsResult
+from ._vi_diagnostics import VIDiagnosticsResult
 from ._sbc import sbc, SBCResult
 
 from ._information_criteria import loo, waic, compare, psis, ELPDResult

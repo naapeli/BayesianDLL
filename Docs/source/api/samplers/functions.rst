@@ -7,8 +7,8 @@ Functions for MCMC sampling, Sequential Monte Carlo, and predictive simulation.
 
 .. autofunction:: sample
 
-.. autofunction:: prior_predicative
+.. autofunction:: prior_predictive
 
-.. autofunction:: posterior_predicative
+.. autofunction:: posterior_predictive
 
 .. autofunction:: sample_smc

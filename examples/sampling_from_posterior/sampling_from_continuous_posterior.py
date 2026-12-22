@@ -39,7 +39,7 @@ print(summary(result).to_string())
 a_post, b_post = a_prior + successes, b_prior + n_flips - successes
 print(f"exact posterior mean {a_post / (a_post + b_post):.3f}")
 
-predictive = model.posterior_predicative(result, n_samples=400, samples_per_step=5, progress_bar=False)
+predictive = model.posterior_predictive(result, n_samples=400, samples_per_step=5, progress_bar=False)
 new_successes = predictive["flips"].reshape(-1, n_flips).sum(1).long()
 
 

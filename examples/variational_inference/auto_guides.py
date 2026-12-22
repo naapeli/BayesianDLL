@@ -1,27 +1,17 @@
 """
-Mean-Field vs Full-Rank Automatic Guides
-========================================
+Mean-Field vs. Full-Rank Automatic Guides
+=========================================
 
-A straight-line regression ``y ~ N(a + b x, sigma)`` is fitted with
-black-box variational inference (``bbvi``) using two guides that are built
-automatically from the model:
+A straight-line regression ``y ~ N(a + b x, sigma)`` is fitted with ``bbvi``
+using two automatic guides over the unconstrained latents:
 
-* ``Guide(model, default_family="mean_field")``: an independent Normal for
-  every latent in the unconstrained space (``sigma`` enters through its
-  logarithm), i.e. a mean-field guide;
-* ``Guide(model, default_family="full_rank")``: one Normal with a full
-  covariance matrix over all unconstrained latents.
+* ``Guide(model, default_family="mean_field")``: independent Normals;
+* ``Guide(model, default_family="full_rank")``: a single multivariate Normal
+  with a full covariance matrix.
 
-The covariate lies between 2 and 4, far from zero, so the intercept and the
-slope are strongly negatively correlated in the posterior: a steeper line
-needs a lower intercept to pass through the data. This is left in on purpose
-to show what each guide can represent. (In a real analysis, centering ``x``
-would remove the correlation and make the mean-field guide adequate.)
-
-A NUTS run with a dense mass matrix serves as the reference posterior. The
-figures show the ELBO histories, the joint posterior of intercept and slope
-(NUTS draws with the 95% ellipses of both guides), the marginal posteriors,
-and the regression line with its 90% band under each approximation.
+Because ``x`` lies in ``[2, 4]`` rather than being centred around zero, the
+intercept and slope are strongly negatively correlated in the posterior. A
+dense-metric NUTS run serves as the reference posterior.
 """
 
 import matplotlib.pyplot as plt
@@ -29,6 +19,7 @@ import torch
 
 from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, plate
 from BayesianDLL.Distributions import HalfNormal, Normal
+from BayesianDLL.Evaluation import check_diagnostics
 from BayesianDLL.Variational import bbvi
 
 
@@ -50,10 +41,8 @@ with Model() as model:
 # %%
 # Fitting both guides and the reference
 # -------------------------------------
-# Each guide starts from the model's current values and is optimised with
-# four Monte Carlo draws per ELBO estimate. ``guide.sample`` draws
-# independent samples directly from the fitted Normal and maps them back to
-# the constrained space.
+# Each guide is optimised with four Monte Carlo draws per ELBO step, and
+# ``guide.sample`` draws independent samples mapped back to the constrained space.
 
 guides = {"mean-field": Guide(model, default_family="mean_field"), "full-rank": Guide(model, default_family="full_rank")}
 histories = {}
@@ -83,12 +72,9 @@ for label, trace in posteriors.items():
 # %%
 # Comparing the approximations
 # ----------------------------
-# The full-rank ellipse follows the tilted cloud of NUTS draws. The
-# mean-field ellipse is axis-aligned and much too narrow: an independent
-# guide that has to stay inside a thin diagonal ridge can only do so by
-# shrinking both marginals. Its regression band is consequently too narrow,
-# most visibly at the ends of the data range, while the full-rank band
-# matches the NUTS band.
+# The full-rank ellipse follows the tilted NUTS cloud. The mean-field ellipse
+# is axis-aligned, so to stay inside the ridge it shrinks both marginals and
+# produces an overly narrow regression band.
 
 colors = {"mean-field": "C1", "full-rank": "C2", "NUTS": "black"}
 angles = torch.linspace(0, 2 * torch.pi, 200, dtype=torch.float64)
@@ -138,3 +124,23 @@ ax.set_ylabel("y")
 ax.set_title("Fitted regression line")
 ax.legend(fontsize="small", ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.14))
 plt.show()
+
+# %%
+# PSIS-VI diagnostics
+# -------------------
+# :func:`~BayesianDLL.Evaluation.check_diagnostics` evaluates guide quality
+# without MCMC using the Pareto shape :math:`\hat{k}` of the importance ratios
+# :math:`p(z, y) / q(z)` (Yao et al., 2018). The mean-field guide receives a
+# high :math:`\hat{k}`, whereas the full-rank guide achieves a low
+# :math:`\hat{k}` and high ESS with PSIS moments close to NUTS.
+
+print(f"\n{'Guide':<14} {'ELBO':>8} {'log Z (PSIS)':>14} {'k-hat':>8} {'ESS':>8} {'Status':>8}")
+print("-" * 66)
+for label, guide in guides.items():
+    diag = check_diagnostics(guide, n_samples=1000, seed=0)
+    print(f"{label:<14} {diag.elbo:8.2f} {diag.log_z_psis:14.2f} {diag.khat:8.3f} {diag.ess:8.1f} {diag.status:>8}")
+    print(f"  slope: guide sd = {diag.draws['slope'].flatten().std().item():.3f}, "
+          f"PSIS mean = {diag.psis_mean('slope').item():.3f}, "
+          f"PSIS sd = {diag.psis_sd('slope').item():.3f}")
+    for msg in diag.warnings:
+        print(f"  warning: {msg}")

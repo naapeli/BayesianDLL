@@ -97,7 +97,7 @@ _, exact_sd_train = exact_posterior(x)
 # %%
 # Comparison
 # ----------
-# ``model.posterior_predicative`` extends each posterior draw of ``f`` at the training
+# ``model.posterior_predictive`` extends each posterior draw of ``f`` at the training
 # inputs to the grid by sampling from the GP conditional.
 
 traces = {"mean-field guide": mean_field, "full-rank guide": full_rank}
@@ -129,7 +129,7 @@ ax.fill_between(x_new, exact_mean - 1.96 * exact_sd, exact_mean + 1.96 * exact_s
 ax.plot(x_new, exact_mean, color="black", label="exact mean")
 inputs.set_value(x_new)
 for label, trace in traces.items():
-    draws = model.posterior_predicative(trace, samples_per_step=1, progress_bar=False)["f"].reshape(-1, x_new.numel())
+    draws = model.posterior_predictive(trace, samples_per_step=1, progress_bar=False)["f"].reshape(-1, x_new.numel())
     lower, upper_band = draws.quantile(torch.tensor([0.025, 0.975], dtype=torch.float64), dim=0)
     ax.plot(x_new, lower, color=colors[label], linestyle="--", lw=1.2, label=f"{label} 95% band")
     ax.plot(x_new, upper_band, color=colors[label], linestyle="--", lw=1.2)

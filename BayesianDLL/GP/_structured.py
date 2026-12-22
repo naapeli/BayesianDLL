@@ -153,7 +153,7 @@ class KroneckerGP(_GPDistribution):
 
     Predictions use the standard path of the GP classes: replace the axes with
     ``Data.set_value`` (a new grid, or the training axes again) and call
-    ``model.predict`` or ``model.posterior_predicative``. The latent draws
+    ``model.predict`` or ``model.posterior_predictive``. The latent draws
     ``result[name]`` are joint posterior samples on the grid, computed by
     Matheron's rule on the union of the training and new grids from the
     factors' eigendecompositions, without forming an ``N x N`` matrix.

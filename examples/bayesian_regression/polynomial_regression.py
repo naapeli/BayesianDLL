@@ -68,9 +68,9 @@ with Model() as model:
     with plate("observations", n_obs):
         ObservedParameter("y", Normal(mu, sigma), y)
 
-prior_predictive = model.prior_predicative(30, samples_per_step=10, progress_bar=False)
+prior_predictive = model.prior_predictive(30, samples_per_step=10, progress_bar=False)
 result = model.sample(250, 150, n_chains=2, seed=2, delta=0.85, chain_method="vectorized", progress_bar=False)
-posterior_predictive = model.posterior_predicative(result, n_samples=30, samples_per_step=10, progress_bar=False)
+posterior_predictive = model.posterior_predictive(result, n_samples=30, samples_per_step=10, progress_bar=False)
 
 print(summary({"coefficients": result["coefficients"], "sigma": result[sigma.name]}).to_string())
 print(f"true noise standard deviation: {sigma_true} (the estimate also absorbs the misfit of degree {degree})")
@@ -80,9 +80,9 @@ print(check_diagnostics(result))
 # Prior and posterior predictive distributions
 # --------------------------------------------
 fig, axes = plt.subplots(1, 2, figsize=(12, 4.5), layout="constrained")
-Graphics.plot_predicative_distribution(prior_predictive, y, kind="pdf", ax=axes[0])
+Graphics.plot_predictive_distribution(prior_predictive, y, kind="pdf", ax=axes[0])
 axes[0].set_title("Prior predictive density vs data")
-Graphics.plot_predicative_distribution(posterior_predictive, y, kind="pdf", ax=axes[1])
+Graphics.plot_predictive_distribution(posterior_predictive, y, kind="pdf", ax=axes[1])
 axes[1].set_title("Posterior predictive density vs data")
 for ax in axes:
     ax.set_xlabel("y")

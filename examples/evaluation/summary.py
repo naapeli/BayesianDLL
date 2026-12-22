@@ -21,7 +21,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from BayesianDLL.Samplers._result import SamplingResult
+from BayesianDLL import SamplingResult
 
 
 torch.manual_seed(42)

@@ -79,7 +79,7 @@ print(f"sampling: {elapsed:.1f} s, divergences: {sum(trace.divergences)}, max R-
 # ------------------
 # Prediction goes through the same path as every other GP: replace the grid
 # axes with ``Data.set_value`` (here with the training axes themselves; a new
-# grid works the same way) and call ``model.posterior_predicative``. The draws
+# grid works the same way) and call ``model.posterior_predictive``. The draws
 # are *joint* posterior samples from Matheron's rule on the union of the
 # training and new grids: Kronecker prior draws plus a Kronecker solve, so no
 # 1600 x 1600 covariance is formed. Joint draws are needed for any quantity
@@ -87,7 +87,7 @@ print(f"sampling: {elapsed:.1f} s, divergences: {sum(trace.divergences)}, max R-
 
 thinned = trace.thin(5)
 start = time.perf_counter()
-prediction = model.posterior_predicative(thinned, samples_per_step=3, progress_bar=False)
+prediction = model.posterior_predictive(thinned, samples_per_step=3, progress_bar=False)
 joint = prediction["f"].reshape(-1, size, size)
 print(f"{joint.shape[0]} joint draws of the {size} x {size} surface in {time.perf_counter() - start:.2f} s")
 posterior_mean, posterior_sd = joint.mean(0), joint.std(0)

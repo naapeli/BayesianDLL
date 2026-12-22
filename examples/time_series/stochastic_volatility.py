@@ -18,9 +18,11 @@ standard deviation :math:`\exp(h_t / 2)`:
 
     y_t \mid h_t \sim \mathcal{N}(0, \exp(h_t / 2)).
 
-Using :class:`~BayesianDLL.TimeSeries.AR`, :class:`~BayesianDLL.Deterministic.StationaryAR`,
-and parameter operator overloading (``0.5 * h`` inside ``Exp``), NUTS jointly
-samples the volatility path :math:`h_{1:T}` and its dynamics.
+Using :class:`~BayesianDLL.TimeSeries.TimeSeries` with
+:class:`~BayesianDLL.TimeSeries.AR` and
+:class:`~BayesianDLL.Deterministic.StationaryAR`, NUTS jointly samples the
+latent log-volatility path :math:`h_{1:T}` and its dynamics
+:math:`(\mu, \phi, \sigma)`.
 """
 
 import matplotlib.pyplot as plt
@@ -30,7 +32,7 @@ from BayesianDLL import Model, ObservedParameter, RandomParameter
 from BayesianDLL.Deterministic import Exp, StationaryAR
 from BayesianDLL.Distributions import Beta, HalfNormal, Normal
 from BayesianDLL.Evaluation import Graphics, check_diagnostics, summary
-from BayesianDLL.TimeSeries import AR
+from BayesianDLL.TimeSeries import AR, Constant, TimeSeries
 
 
 torch.manual_seed(2)
@@ -41,7 +43,10 @@ dtype = torch.float64
 # ------------------------------------------------
 n_steps = 120
 mu_true, phi_true, sigma_true = -0.5, 0.94, 0.45
-h_true = AR(torch.tensor([phi_true], dtype=dtype), sigma_true, mu=mu_true, n_steps=n_steps).sample(1).squeeze(0)
+h_true = TimeSeries(
+    AR(torch.tensor([phi_true], dtype=dtype), sigma_true) + Constant(mu_true),
+    n_steps=n_steps,
+).sample(1).squeeze(0)
 vol_true = torch.exp(0.5 * h_true)
 returns = vol_true * torch.randn(n_steps, dtype=dtype)
 
@@ -54,7 +59,7 @@ with Model() as model:
     phi = StationaryAR("phi", 0.98 * phi_unit)
     sigma = RandomParameter("sigma", HalfNormal(0.7))
 
-    h_unit = RandomParameter("h_unit", AR(phi, 1.0, mu=0.0, n_steps=n_steps))
+    h_unit = RandomParameter("h_unit", TimeSeries(AR(phi, 1.0), n_steps=n_steps))
     h = mu + sigma * h_unit
     volatility = Exp("volatility", 0.5 * h)
     ObservedParameter("returns", Normal(0.0, volatility), returns)

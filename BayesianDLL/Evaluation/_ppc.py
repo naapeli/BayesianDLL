@@ -88,8 +88,8 @@ def ppc_pvalue(predictive_result, observed, statistic="mean", var_name=None):
 
     Parameters
     ----------
-    predictive_result : PredicativeResult
-        Posterior predictive result (e.g. from :func:`~BayesianDLL.posterior_predicative`),
+    predictive_result : PredictiveResult
+        Posterior predictive result (e.g. from :func:`~BayesianDLL.posterior_predictive`),
         whose samples have shape ``(n_samples, samples_per_step, *obs_shape)``. Every
         replication is treated as one replicated dataset.
     observed : torch.Tensor or dict[str, torch.Tensor]

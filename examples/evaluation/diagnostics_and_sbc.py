@@ -97,7 +97,7 @@ lap_reg = laplace(reg_model, epochs=150, lr=0.05)
 lap_draws = lap_reg.sample(500)
 
 loo_reg = loo(nuts_reg, pointwise=True)
-pred_reg = reg_model.posterior_predicative(nuts_reg, n_samples=40, samples_per_step=5, progress_bar=False)
+pred_reg = reg_model.posterior_predictive(nuts_reg, n_samples=40, samples_per_step=5, progress_bar=False)
 
 axes_rank = Graphics.plot_rank(nuts_reg, kind="hist", bins=16)
 axes_rank[0].figure.suptitle("Rank histograms across chains")

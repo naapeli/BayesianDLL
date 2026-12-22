@@ -1,3 +1,5 @@
+from itertools import product
+
 from cycler import cycler
 import matplotlib.pyplot as plt
 import numpy as np
@@ -103,6 +105,15 @@ def plot_posterior(
         param_shape = samples.shape[2:]
         n_features = np.prod(param_shape, dtype=int) if param_shape else 1
         reshaped_samples = samples.reshape(n_chains, trace_length, n_features)
+        has_dims = hasattr(trace, "format_index") and name in getattr(trace, "dims", {})
+        if param_shape:
+            idx_tuples = list(product(*(range(d) for d in param_shape)))
+        else:
+            idx_tuples = [()]
+        feature_labels = [
+            trace.format_index(name, idx) if (has_dims and idx) else f"{name}[{feat}]"
+            for feat, idx in enumerate(idx_tuples)
+        ]
 
         feature_rows = [range(n_features)] if aggregate else [[feature] for feature in range(n_features)]
         for features in feature_rows:
@@ -138,7 +149,7 @@ def plot_posterior(
                         bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
                         pdf = np.interp(x_grid, bin_centers, hist)
                     if aggregate:
-                        label = f"{name}[{feature}]" if i == 0 else "_nolegend_"
+                        label = feature_labels[feature] if i == 0 else "_nolegend_"
                     else:
                         label = f"Chain {i + 1}"
                     density_ax.plot(x_grid, pdf, alpha=0.3, label=label)
@@ -146,12 +157,12 @@ def plot_posterior(
                 trace_ax.set_prop_cycle(prop_cycle)
                 for i, chain in enumerate(feature_samples):
                     if aggregate:
-                        label = f"{name}[{feature}]" if i == 0 else "_nolegend_"
+                        label = feature_labels[feature] if i == 0 else "_nolegend_"
                     else:
                         label = f"Chain {i + 1}"
                     trace_ax.plot(chain.detach().cpu().numpy(), alpha=0.7, label=label)
 
-            title = name if aggregate else f"{name}[{features[0]}]"
+            title = name if aggregate else feature_labels[features[0]]
             density_ax.set_title(title)
             density_ax.legend(loc="upper right")
             trace_ax.set_title(title)
