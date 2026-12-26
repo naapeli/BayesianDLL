@@ -47,8 +47,7 @@ truth = GARCH(
     omega=truth_params["omega"],
     alpha=truth_params["alpha"],
     beta=truth_params["beta"],
-    mu=truth_params["mu"],
-    dist="student_t",
+    mean=truth_params["mu"],
     df=truth_params["df"],
     n_steps=T_obs,
 )
@@ -70,7 +69,7 @@ with Model() as model:
     beta = persistence * (1.0 - arch_share)
     df = 2.0 + df_excess
 
-    ObservedParameter("returns", GARCH(omega, alpha, beta, mu=mu, dist="student_t", df=df), returns)
+    ObservedParameter("returns", GARCH(omega, alpha, beta, mean=mu, df=df), returns)
 
 trace = model.sample(150, 150, n_chains=2, max_depth=6, seed=4, chain_method="vectorized", progress_bar=False)
 
@@ -104,8 +103,7 @@ posterior = GARCH(
     omega=omega_d[keep],
     alpha=alpha_d[keep].unsqueeze(-1),
     beta=beta_d[keep].unsqueeze(-1),
-    mu=mu_d[keep],
-    dist="student_t",
+    mean=mu_d[keep],
     df=df_d[keep],
 )
 

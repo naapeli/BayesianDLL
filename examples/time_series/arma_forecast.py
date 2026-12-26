@@ -3,9 +3,8 @@ ARMA(1, 1) Posterior Forecasts
 ==============================
 
 This example simulates an ARMA(1, 1) series with
-:class:`~BayesianDLL.TimeSeries.TimeSeries` and
-:class:`~BayesianDLL.TimeSeries.ARMA`, infers the parameters with NUTS, and
-forecasts future values with :meth:`~BayesianDLL.TimeSeries.TimeSeries.forecast`.
+:class:`~BayesianDLL.TimeSeries.SARIMA`, infers the parameters with NUTS, and
+forecasts future values with :meth:`~BayesianDLL.TimeSeries.SARIMA.forecast`.
 
 The AR and MA coefficients are parameterized through partial autocorrelations
 in :math:`(-1, 1)` via :class:`~BayesianDLL.Deterministic.StationaryAR` and
@@ -21,11 +20,11 @@ import torch
 from BayesianDLL import Model, ObservedParameter, RandomParameter, sample
 from BayesianDLL.Deterministic import InvertibleMA, StationaryAR
 from BayesianDLL.Distributions import HalfNormal, Uniform
-from BayesianDLL.TimeSeries import ARMA, TimeSeries
+from BayesianDLL.TimeSeries import SARIMA
 
 torch.manual_seed(0)
 truth = dict(ar=0.7, ma=0.4, sigma=1.0)
-y = TimeSeries(ARMA(ar=torch.tensor([truth["ar"]]), ma=torch.tensor([truth["ma"]]), scale=truth["sigma"]), n_steps=40).sample(1)[0]
+y = SARIMA(ar=torch.tensor([truth["ar"]]), ma=torch.tensor([truth["ma"]]), scale=truth["sigma"], n_steps=40).sample(1)[0]
 
 with Model() as model:
     r = RandomParameter("r", Uniform(-1, 1), shape=1)
@@ -33,14 +32,14 @@ with Model() as model:
     sigma = RandomParameter("sigma", HalfNormal(2.0))
     phi = StationaryAR("phi", r)
     theta = InvertibleMA("theta", q)
-    ObservedParameter("y", TimeSeries(ARMA(ar=phi, ma=theta, scale=sigma)), y)
+    ObservedParameter("y", SARIMA(ar=phi, ma=theta, scale=sigma), y)
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     result = sample(60, 60, n_chains=2, max_depth=6, model=model, progress_bar=False, seed=1, chain_method="vectorized")
 
 draws = {"phi": result["r"].reshape(-1, 1), "theta": -result["q"].reshape(-1, 1)}
-posterior = TimeSeries(ARMA(ar=draws["phi"], ma=draws["theta"], scale=result["sigma"].reshape(-1)))
+posterior = SARIMA(ar=draws["phi"], ma=draws["theta"], scale=result["sigma"].reshape(-1))
 forecast = posterior.forecast(y, 10, n_samples=1)[0]  # (draws, 10)
 
 fig, ax = plt.subplots(figsize=(7, 3.5))

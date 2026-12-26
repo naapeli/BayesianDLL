@@ -2,8 +2,10 @@ r"""
 Structural Time Series Decomposition
 ====================================
 
-:class:`~BayesianDLL.TimeSeries.TimeSeries` builds additive time series models
-by combining components with ``+``:
+:class:`~BayesianDLL.TimeSeries.TimeSeries` builds additive Gaussian state-space
+models by combining stochastic components with ``+``—and directly accepts normal
+``BayesianDLL`` parameters and deterministic expressions (such as ``X @ beta``)
+via ``+``:
 
 .. math::
 
@@ -12,8 +14,7 @@ by combining components with ``+``:
 
 where :math:`\mu_t` is a :class:`~BayesianDLL.TimeSeries.Trend`,
 :math:`\gamma_t` is a :class:`~BayesianDLL.TimeSeries.Seasonal` component,
-:math:`X_t \beta` is an :class:`~BayesianDLL.TimeSeries.Exogenous`
-regression term, and :math:`\varepsilon_t` is
+:math:`X_t \beta` is added directly via ``+``, and :math:`\varepsilon_t` is
 :class:`~BayesianDLL.TimeSeries.WhiteNoise`.
 
 The Kalman filter marginalizes out all latent states and missing (``nan``)
@@ -21,7 +22,7 @@ observations, so NUTS samples only the noise scales and regression
 coefficients. Afterwards, :meth:`~BayesianDLL.TimeSeries.TimeSeries.decompose`
 recovers each component's smoothed contribution and
 :meth:`~BayesianDLL.TimeSeries.TimeSeries.forecast` predicts future values
-given future regressors.
+given future regressor offsets.
 """
 
 import math
@@ -31,7 +32,7 @@ import torch
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter
 from BayesianDLL.Distributions import HalfNormal, Normal
 from BayesianDLL.Evaluation import summary
-from BayesianDLL.TimeSeries import Exogenous, Seasonal, TimeSeries, Trend, WhiteNoise
+from BayesianDLL.TimeSeries import Seasonal, TimeSeries, Trend, WhiteNoise
 
 
 torch.manual_seed(11)
@@ -95,7 +96,7 @@ with Model() as model:
     ts = TimeSeries(
         Trend(slope_scale=slope_sd, init_cov=100.0 * eye2, name="trend")
         + Seasonal(period=12, scale=seas_sd, method="trigonometric", harmonics=2, name="seasonal")
-        + Exogenous(X_node, beta, name="exogenous")
+        + X_node @ beta
         + WhiteNoise(obs_sd)
     )
     ObservedParameter("y", ts, y_obs)
@@ -113,10 +114,13 @@ beta_d = trace["beta"].flatten(0, 1)
 obs_d = trace["obs_sd"].reshape(-1)
 keep = torch.linspace(0, len(obs_d) - 1, 80).long()
 
+exog_obs_d = beta_d[keep] @ X_obs.T
+exog_fut_d = beta_d[keep] @ X_fut.T
+
 posterior = TimeSeries(
     Trend(slope_scale=slope_d[keep], init_cov=100.0 * eye2, name="trend")
     + Seasonal(period=12, scale=seas_d[keep], method="trigonometric", harmonics=2, name="seasonal")
-    + Exogenous(X_obs, beta_d[keep], name="exogenous")
+    + exog_obs_d
     + WhiteNoise(obs_d[keep])
 )
 
@@ -131,10 +135,10 @@ def _summarize_component(entry):
 
 trend_mean, trend_sd = _summarize_component(dec["trend"])
 seas_mean, seas_sd = _summarize_component(dec["seasonal"])
-exog_mean, exog_sd = _summarize_component(dec["exogenous"])
+exog_mean, exog_sd = _summarize_component(dec["offset"])
 total_mean = trend_mean + seas_mean + exog_mean
 
-fc = posterior.forecast(y_obs, steps=T_fut, n_samples=5, future_features=X_fut).reshape(-1, T_fut)
+fc = posterior.forecast(y_obs, steps=T_fut, n_samples=5, future_offset=exog_fut_d).reshape(-1, T_fut)
 q05, q50, q95 = fc.quantile(torch.tensor([0.05, 0.5, 0.95], dtype=dtype), dim=0)
 
 print(f"Trend RMSE:     {(trend_mean - trend_all[:T_obs]).pow(2).mean().sqrt():.3f}")

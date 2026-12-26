@@ -3,18 +3,19 @@ Random Walk and Autoregressive Priors
 =====================================
 
 :class:`~BayesianDLL.TimeSeries.TimeSeries` with
-:class:`~BayesianDLL.TimeSeries.Level` or :class:`~BayesianDLL.TimeSeries.AR`
-defines a joint Gaussian distribution over an entire series, so it can serve
-either as a prior on a latent trajectory or as the likelihood of observed data:
+:class:`~BayesianDLL.TimeSeries.Level` and :class:`~BayesianDLL.TimeSeries.SARIMA`
+each define a joint Gaussian distribution over an entire series, so they can
+serve either as a prior on a latent trajectory or as the likelihood of observed
+data:
 
 * **Random walk prior**: :math:`x_t \sim \mathcal{N}(x_{t-1}, \sigma^2)` models
   a smooth latent log-rate for Poisson counts, where non-Gaussian observations
   require sampling :math:`x_{1:T}` jointly with :math:`\sigma`.
 * **AR(2) likelihood**:
   :math:`x_t - \mu = \phi_1 (x_{t-1} - \mu) + \phi_2 (x_{t-2} - \mu) + \sigma \varepsilon_t`
-  is fitted directly to an observed series, using
-  :class:`~BayesianDLL.Deterministic.StationaryAR` to keep every draw inside
-  the stationary region.
+  is fitted directly to an observed series via :class:`~BayesianDLL.TimeSeries.SARIMA`,
+  using :class:`~BayesianDLL.Deterministic.StationaryAR` to keep every draw
+  inside the stationary region.
 """
 
 import matplotlib.pyplot as plt
@@ -24,7 +25,7 @@ from BayesianDLL import Model, ObservedParameter, RandomParameter
 from BayesianDLL.Deterministic import Exp, StationaryAR
 from BayesianDLL.Distributions import HalfNormal, Normal, Poisson, Uniform
 from BayesianDLL.Evaluation import summary
-from BayesianDLL.TimeSeries import AR, Constant, Level, TimeSeries
+from BayesianDLL.TimeSeries import Level, SARIMA, TimeSeries
 
 torch.manual_seed(3)
 dtype = torch.float64
@@ -61,14 +62,14 @@ print(f"root-mean-square error of the log-rate: {((log_rate.mean(0) - log_rate_t
 T_ar = 150
 phi_true = torch.tensor([1.2, -0.6], dtype=dtype)
 sigma_true, mu_true = 0.6, 1.0
-y = TimeSeries(AR(phi_true, sigma_true) + Constant(mu_true), n_steps=T_ar).sample(1)[0]
+y = SARIMA(ar=phi_true, scale=sigma_true, mean=mu_true, n_steps=T_ar).sample(1)[0]
 
 with Model() as ar_model:
     pacf = RandomParameter("pacf", Uniform(-1.0, 1.0), shape=2)
     phi = StationaryAR("phi", pacf)
     sigma = RandomParameter("sigma", HalfNormal(1.0))
     mu = RandomParameter("mu", Normal(0.0, 3.0))
-    ObservedParameter("y", TimeSeries(AR(phi, sigma) + Constant(mu)), y)
+    ObservedParameter("y", SARIMA(ar=phi, scale=sigma, mean=mu), y)
 
 ar = ar_model.sample(150, 150, n_chains=2, max_depth=6, seed=2, chain_method="vectorized", progress_bar=False)
 print(summary({"phi": ar["phi"], "sigma": ar["sigma"], "mu": ar["mu"]}).to_string())

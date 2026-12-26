@@ -1,4 +1,4 @@
-"""Level (random walk) and AR(p) TimeSeries fast O(T) path, Kalman equivalence, gradients, and NUTS."""
+"""Level (random walk) fast O(T) path, SARIMA AR(p) priors, gradients, batching, and NUTS."""
 
 import math
 import warnings
@@ -12,8 +12,7 @@ from scipy.stats import multivariate_normal
 
 from BayesianDLL import Model, ObservedParameter, RandomParameter
 from BayesianDLL.Distributions import HalfNormal, Normal, Uniform
-from BayesianDLL.TimeSeries import AR, Constant, Level, TimeSeries
-from BayesianDLL.TimeSeries._timeseries import _is_stationary as is_stationary
+from BayesianDLL.TimeSeries import Level, SARIMA, TimeSeries
 from test_vectorized import chain_by_chain, random_values
 
 t = torch.tensor
@@ -98,11 +97,11 @@ def test_level_gradients_and_nan_fallback():
         "level.drift": t(0.3),
         "level.init_mean": t(-0.5),
         "level.init_scale": t(2.0),
-        "constant.value": t(0.4),
+        "offset.value": t(0.4),
     }
     make = lambda p: TimeSeries(
         Level(p["level.scale"], init_mean=p["level.init_mean"], init_scale=p["level.init_scale"], drift=p["level.drift"])
-        + Constant(p["constant.value"]),
+        + p["offset.value"],
         n_steps=6,
     )
     _fd_check(make, params, x)
@@ -132,98 +131,59 @@ def test_level_batched_parameters_and_sampling():
     torch.testing.assert_close(lp[:, 0], one.log_pdf(s[:3, 0]))
 
 
-# ============================================================ AR(p)
+# ============================================================ SARIMA AR(p)
 PHIS = [[0.6], [0.5, -0.3], [0.4, 0.2, -0.1]]
 
 
 @pytest.mark.parametrize("phi", PHIS)
-def test_ar_stationary_matches_dense_normal_and_kalman(phi):
+def test_sarima_ar_stationary_matches_dense_normal(phi):
     n, sigma, mu = 10, 1.3, 0.7
     x = torch.randn(n)
-    d = TimeSeries(AR(t(phi), sigma) + Constant(mu), n_steps=n)
-    assert d._fast_kind == "ar"
+    d = SARIMA(ar=t(phi), scale=sigma, mean=mu, n_steps=n)
     ref = multivariate_normal(mean=np.full(n, mu), cov=ar_autocovariance(phi, sigma, n)).logpdf(x.numpy())
     assert float(d.log_pdf(x)) == pytest.approx(ref, abs=1e-10)
     assert float(d.variance()[0]) == pytest.approx(ar_autocovariance(phi, sigma, 1)[0, 0], rel=1e-10)
 
-    # Fast path matches Kalman path to machine precision
-    kalman_lp, _ = d._run_kalman(x)
-    torch.testing.assert_close(d.log_pdf(x), kalman_lp, rtol=1e-12, atol=1e-12)
-    fast_g = d.log_pdf_param_grads(x)
-    kalman_g = d._kalman_gradients(x)[0]
-    assert set(fast_g.keys()) == set(kalman_g.keys())
-    for k in fast_g:
-        torch.testing.assert_close(fast_g[k], kalman_g[k], rtol=1e-10, atol=1e-10)
-
 
 @pytest.mark.parametrize("phi", PHIS)
-def test_ar_stationary_gradients_and_nan_fallback(phi):
+def test_sarima_ar_gradients_with_and_without_nan(phi):
     x = torch.randn(2, 12)
-    params = {"ar.phi": t(phi), "ar.scale": t(1.3), "constant.value": t(0.4)}
-    make = lambda p: TimeSeries(AR(p["ar.phi"], p["ar.scale"]) + Constant(p["constant.value"]))
+    params = {"ar": t(phi), "scale": t(1.3), "mean": t(0.4)}
+    make = lambda p: SARIMA(ar=p["ar"], scale=p["scale"], mean=p["mean"])
     _fd_check(make, params, x)
 
-    # NaN fallback to Kalman
     x_nan = x[0].clone()
     x_nan[4] = math.nan
     _fd_check(make, params, x_nan)
 
 
-def test_ar_scalar_phi_and_normal_init_match_kalman_and_fd():
-    x = torch.randn(10)
-    params = {
-        "ar.phi": t(0.75),
-        "ar.scale": t(0.9),
-        "ar.init_mean": t(0.3),
-        "ar.init_scale": t(1.5),
-        "constant.value": t(-0.2),
-    }
-    make = lambda p: TimeSeries(
-        AR(p["ar.phi"], p["ar.scale"], init="normal", init_mean=p["ar.init_mean"], init_scale=p["ar.init_scale"])
-        + Constant(p["constant.value"])
-    )
-    d = make(params)
-    assert d._fast_kind == "ar"
-    kalman_lp, _ = d._run_kalman(x)
-    torch.testing.assert_close(d.log_pdf(x), kalman_lp, rtol=1e-12, atol=1e-12)
-    fast_g = d.log_pdf_param_grads(x)
-    kalman_g = d._kalman_gradients(x)[0]
-    for k in fast_g:
-        torch.testing.assert_close(fast_g[k], kalman_g[k], rtol=1e-11, atol=1e-11)
-    _fd_check(make, params, x)
-
-
-def test_ar_outside_stationary_region_is_minus_infinity_with_zero_gradients():
+def test_sarima_outside_stationary_region_is_minus_infinity_with_zero_gradients():
     x = torch.randn(8)
     for phi in ([1.2], [0.5, 0.7], [-1.0]):
-        d = TimeSeries(AR(t(phi), 1.0))
+        d = SARIMA(ar=t(phi), scale=1.0)
         assert float(d.log_pdf(x)) == -math.inf
         assert all(torch.all(g == 0) for g in d.log_pdf_param_grads(x).values())
         assert torch.all(d.log_pdf_grad(x) == 0)
-        assert not bool(is_stationary(t(phi)))
-    assert bool(is_stationary(t([0.5, -0.3])))
-    # init="normal" needs no stationarity
-    assert math.isfinite(float(TimeSeries(AR(t([1.2]), 1.0, init="normal", init_scale=1.0)).log_pdf(x)))
 
 
-def test_ar_batched_coefficients_agree_with_a_loop():
+def test_sarima_batched_coefficients_agree_with_a_loop():
     phi = t([[0.6, 0.0], [0.5, -0.3], [-0.2, 0.3]])
     sigma = t([1.0, 0.5, 2.0])
     x = torch.randn(4, 3, 9)
-    d = TimeSeries(AR(phi, sigma) + Constant(0.1), n_steps=9)
+    d = SARIMA(ar=phi, scale=sigma, mean=0.1, n_steps=9)
     assert d.batch_shape == (3,)
     lp = d.log_pdf(x)
     assert lp.shape == (4, 3)
     grads = d.log_pdf_param_grads(x)
     for b in range(3):
-        one = TimeSeries(AR(phi[b], sigma[b]) + Constant(0.1))
+        one = SARIMA(ar=phi[b], scale=sigma[b], mean=0.1)
         torch.testing.assert_close(lp[:, b], one.log_pdf(x[:, b]))
-        torch.testing.assert_close(grads["ar.phi"][:, b], one.log_pdf_param_grads(x[:, b])["ar.phi"])
+        torch.testing.assert_close(grads["ar"][:, b], one.log_pdf_param_grads(x[:, b])["ar"])
 
 
-def test_ar_sampling_reproduces_stationary_moments():
+def test_sarima_sampling_reproduces_stationary_moments():
     phi, sigma, mu = [0.6, -0.25], 1.2, 0.5
-    d = TimeSeries(AR(t(phi), sigma) + Constant(mu), n_steps=6)
+    d = SARIMA(ar=t(phi), scale=sigma, mean=mu, n_steps=6)
     s = d.sample(10000)
     assert s.shape == (10000, 6)
     cov = ar_autocovariance(phi, sigma, 6)
@@ -233,11 +193,11 @@ def test_ar_sampling_reproduces_stationary_moments():
     entropy = 0.5 * np.linalg.slogdet(2 * np.pi * np.e * cov)[1]
     assert float(d.log_pdf(s).mean()) == pytest.approx(-entropy, abs=0.08)
     with pytest.raises(ValueError):
-        TimeSeries(AR(t([1.1]), 1.0), n_steps=4).sample(2)
+        SARIMA(ar=t([1.1]), scale=1.0, n_steps=4).sample(2)
 
 
 def test_series_length_is_needed_for_sampling_only():
-    d = TimeSeries(AR(t([0.5]), 1.0))
+    d = SARIMA(ar=t([0.5]), scale=1.0)
     assert d.event_shape == ()
     assert math.isfinite(float(d.log_pdf(torch.randn(5))))
     with pytest.raises(ValueError):
@@ -245,22 +205,13 @@ def test_series_length_is_needed_for_sampling_only():
 
 
 # ============================================================ models
-def ar_normal_model():
-    x = torch.sin(torch.arange(15.0) * 0.7) + 0.3 * torch.randn(15, generator=torch.Generator().manual_seed(2))
-    with Model() as model:
-        phi = RandomParameter("phi", Uniform(-0.8, 0.8), shape=2)
-        sigma = RandomParameter("sigma", HalfNormal(2.0))
-        mu = RandomParameter("mu", Normal(0.0, 1.0))
-        ObservedParameter("x", TimeSeries(AR(phi, sigma, init="normal", init_scale=2.0) + Constant(mu)), x)
-    return model
-
-
-def ar_stationary_model():
+def sarima_stationary_model():
     x = torch.sin(torch.arange(15.0) * 0.7) + 0.3 * torch.randn(15, generator=torch.Generator().manual_seed(2))
     with Model() as model:
         phi = RandomParameter("phi", Uniform(-0.4, 0.4), shape=2)
         sigma = RandomParameter("sigma", HalfNormal(2.0))
-        ObservedParameter("x", TimeSeries(AR(phi, sigma) + Constant(0.2)), x)
+        mu = RandomParameter("mu", Normal(0.0, 1.0))
+        ObservedParameter("x", SARIMA(ar=phi, scale=sigma, mean=mu), x)
     return model
 
 
@@ -283,8 +234,7 @@ def latent_series_model():
 
 
 ZOO = {
-    "ar_normal": ar_normal_model,
-    "ar_stationary": ar_stationary_model,
+    "sarima_stationary": sarima_stationary_model,
     "random_walk": random_walk_model,
     "latent_series": latent_series_model,
 }
@@ -332,14 +282,14 @@ def _covers(draws, truth, k=3.5):
     return bool(torch.all((d.mean(0) - truth).abs() < k * d.std(0)))
 
 
-def test_nuts_recovers_ar2_parameters_with_the_stationary_likelihood():
+def test_nuts_recovers_ar2_parameters_with_sarima():
     truth = t([0.5, -0.3])
-    x = TimeSeries(AR(truth, 0.8) + Constant(1.0), n_steps=150).sample(1)[0]
+    x = SARIMA(ar=truth, scale=0.8, mean=1.0, n_steps=150).sample(1)[0]
     with Model() as model:
         phi = RandomParameter("phi", Uniform(-0.9, 0.9), shape=2)
         sigma = RandomParameter("sigma", HalfNormal(2.0))
         mu = RandomParameter("mu", Normal(0.0, 3.0))
-        ObservedParameter("x", TimeSeries(AR(phi, sigma) + Constant(mu)), x)
+        ObservedParameter("x", SARIMA(ar=phi, scale=sigma, mean=mu), x)
     result = _posterior(model)
     assert _covers(result["phi"], truth) and _covers(result["sigma"], t(0.8)) and _covers(result["mu"], t(1.0))
 
@@ -377,6 +327,6 @@ def test_time_series_priors_support_prior_and_posterior_predictive():
     with Model() as model:
         sigma = RandomParameter("sigma", HalfNormal(1.0))
         phi = RandomParameter("phi", Uniform(-0.8, 0.8), shape=1)
-        ObservedParameter("x", TimeSeries(AR(phi, sigma), n_steps=20), torch.zeros(20))
+        ObservedParameter("x", SARIMA(ar=phi, scale=sigma, n_steps=20), torch.zeros(20))
     result = prior_predictive(50, samples_per_step=1, model=model, progress_bar=False)
     assert result["x"].shape[-1] == 20 and torch.isfinite(result["x"]).all()

@@ -6,7 +6,7 @@ A bivariate vector autoregressive process of order 1,
 
 .. math::
 
-    y_t = c + A_1 y_{t-1} + \varepsilon_t, \qquad
+    y_t - \mu = A_1 (y_{t-1} - \mu) + \varepsilon_t, \qquad
     \varepsilon_t \sim \mathcal{N}(0, \Sigma),
 
 couples two interacting series through the off-diagonal entries of :math:`A_1`
@@ -39,10 +39,10 @@ dtype = torch.float64
 n_steps = 80
 k = 2
 A_true = torch.tensor([[0.65, -0.35], [0.25, 0.55]], dtype=dtype)
-c_true = torch.tensor([0.2, -0.1], dtype=dtype)
+mu_true = torch.tensor([0.2, -0.1], dtype=dtype)
 Sigma_true = torch.tensor([[0.36, 0.18], [0.18, 0.49]], dtype=dtype)
 
-true_var = VAR(A_true, Sigma_true, intercept=c_true, n_steps=n_steps)
+true_var = VAR(A_true, Sigma_true, mean=mu_true, n_steps=n_steps)
 y = true_var.sample(1).squeeze(0)
 
 # %%
@@ -53,18 +53,18 @@ y = true_var.sample(1).squeeze(0)
 # and ``Transpose``.
 with Model() as model:
     A = RandomParameter("A", Normal(0.0, 0.5), shape=(1, k, k))
-    c = RandomParameter("c", Normal(0.0, 1.0), shape=(k,))
+    mu = RandomParameter("mu", Normal(0.0, 1.0), shape=(k,))
     tau = RandomParameter("tau", HalfNormal(1.0), shape=(k, 1))
     L_corr = RandomParameter("L_corr", LKJCholesky(k, 2.0))
     L = tau * L_corr
     noise_cov = L @ Transpose("L_T", L)
-    ObservedParameter("y", VAR(A, noise_cov, intercept=c, init_dist="stationary"), y)
+    ObservedParameter("y", VAR(A, noise_cov, mean=mu), y)
 
 model.find_map(lr=0.05, epochs=120, verbose=False)
 trace = model.sample(150, 150, n_chains=2, init_scale=0.05, delta=0.85, max_depth=6, seed=2, chain_method="vectorized", progress_bar=False)
 diag = check_diagnostics(trace)
 print(diag)
-print(summary({"A": trace["A"], "c": trace["c"], "tau": trace["tau"]}).to_string())
+print(summary({"A": trace["A"], "mu": trace["mu"], "tau": trace["tau"]}).to_string())
 
 # %%
 # Posterior forecasts
@@ -74,10 +74,10 @@ print(summary({"A": trace["A"], "c": trace["c"], "tau": trace["tau"]}).to_string
 n_forecast = 20
 n_draws = 100
 A_draws = trace["A"].flatten(0, 1)[:n_draws]
-c_draws = trace["c"].flatten(0, 1)[:n_draws]
+mu_draws = trace["mu"].flatten(0, 1)[:n_draws]
 cov_draws = trace[noise_cov.name].flatten(0, 1)[:n_draws]
 
-forecast_draws = VAR(A_draws, cov_draws, intercept=c_draws, init_dist="conditional").forecast(
+forecast_draws = VAR(A_draws, cov_draws, mean=mu_draws, conditional=True).forecast(
     y, steps=n_forecast, n_samples=1
 ).squeeze(0)  # (n_draws, n_forecast, k)
 

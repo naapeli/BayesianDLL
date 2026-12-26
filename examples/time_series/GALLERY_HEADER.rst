@@ -1,6 +1,8 @@
 Time Series
 ===========
 
-Composable ``TimeSeries`` models (level, trend, seasonal, cycle, AR, ARMA,
-exogenous, and integrated components) together with ``StateSpace``, ``VAR``,
-``HMM``, and ``GARCH`` models fitted with NUTS.
+Composable structural ``TimeSeries`` models (level, trend, seasonal, cycle,
+and white-noise components plus direct parameter offsets), standalone
+``SARIMA`` / SARIMAX models (including ``SARIMA.latent`` for non-Gaussian
+innovations and likelihoods), and ``StateSpace``, ``VAR``, ``HMM``, and
+``GARCH`` models fitted with NUTS.

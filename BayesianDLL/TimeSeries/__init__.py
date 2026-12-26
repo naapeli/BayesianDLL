@@ -6,13 +6,9 @@ from ._timeseries import (
     Trend,
     Seasonal,
     Cycle,
-    AR,
-    ARMA,
-    Exogenous,
-    Constant,
     WhiteNoise,
-    Integrated,
 )
+from ._sarima import SARIMA
 from ._statespace import StateSpace
 from ._var import VAR
 from ._garch import GARCH
@@ -20,6 +16,7 @@ from ._hmm import HMM
 
 __all__ = [
     "TimeSeries",
+    "SARIMA",
     "StateSpace",
     "VAR",
     "HMM",
@@ -30,10 +27,5 @@ __all__ = [
     "Trend",
     "Seasonal",
     "Cycle",
-    "AR",
-    "ARMA",
-    "Exogenous",
-    "Constant",
     "WhiteNoise",
-    "Integrated",
 ]
