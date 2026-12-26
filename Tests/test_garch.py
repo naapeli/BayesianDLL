@@ -19,14 +19,14 @@ t = torch.tensor
 # ---------------------------------------------------------------------------
 # Reference pure-Python / SciPy GARCH(p, q) log-likelihood
 # ---------------------------------------------------------------------------
-def reference_garch(y, omega, alpha, beta, mu=0.0, dist="normal", df=None, init_var=None):
+def reference_garch(y, omega, alpha, beta, mean=0.0, df=None, init_var=None):
     y_np = np.asarray(y, dtype=np.float64)
     T = len(y_np)
     alpha_np = np.atleast_1d(np.asarray(alpha, dtype=np.float64))
     beta_np = np.atleast_1d(np.asarray(beta, dtype=np.float64))
-    mu_np = np.broadcast_to(np.asarray(mu, dtype=np.float64), (T,))
+    mean_np = np.broadcast_to(np.asarray(mean, dtype=np.float64), (T,))
     q, p = len(alpha_np), len(beta_np)
-    eps = y_np - mu_np
+    eps = y_np - mean_np
     eps2 = eps ** 2
 
     if init_var is None:
@@ -43,11 +43,11 @@ def reference_garch(y, omega, alpha, beta, mu=0.0, dist="normal", df=None, init_
             val += beta_np[j - 1] * (h[step - j] if step - j >= 0 else h_init)
         h[step] = val
 
-    if dist == "normal":
-        ll = float(norm.logpdf(y_np, loc=mu_np, scale=np.sqrt(h)).sum())
+    if df is None:
+        ll = float(norm.logpdf(y_np, loc=mean_np, scale=np.sqrt(h)).sum())
     else:
         scale = np.sqrt(h * (df - 2.0) / df)
-        ll = float(student_t.logpdf(y_np, df=df, loc=mu_np, scale=scale).sum())
+        ll = float(student_t.logpdf(y_np, df=df, loc=mean_np, scale=scale).sum())
     return ll, h
 
 
@@ -83,35 +83,36 @@ def _fd_check_garch(make_dist, params, y, rtol=1e-5, atol=1e-6, eps=1e-6):
 # ---------------------------------------------------------------------------
 # Exact log_pdf and volatility checks
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize("dist,df", [("normal", None), ("student_t", 5.5)])
+@pytest.mark.parametrize("df", [None, 5.5])
 @pytest.mark.parametrize("order", [(1, 1), (2, 2), (2, 1)])
 @pytest.mark.parametrize("explicit_init", [False, True])
-def test_garch_log_pdf_and_volatility_match_reference(dist, df, order, explicit_init):
+def test_garch_log_pdf_and_volatility_match_reference(df, order, explicit_init):
     p_ord, q_ord = order
     g = torch.Generator().manual_seed(100 + p_ord * 10 + q_ord)
     y = torch.randn(30, generator=g) * 0.8
     omega = 0.08
     alpha = 0.12 if q_ord == 1 else t([0.10, 0.06])
     beta = 0.78 if p_ord == 1 else t([0.55, 0.20])
-    mu = 0.05
+    mean = 0.05
     init_var = 0.9 if explicit_init else None
 
-    d = GARCH(omega, alpha, beta, mu=mu, dist=dist, df=df, init_var=init_var)
-    ref_ll, ref_h = reference_garch(y, omega, alpha, beta, mu=mu, dist=dist, df=df, init_var=init_var)
+    d = GARCH(omega, alpha, beta, mean=mean, df=df, init_var=init_var, n_steps=30)
+    ref_ll, ref_h = reference_garch(y, omega, alpha, beta, mean=mean, df=df, init_var=init_var)
 
     assert float(d.log_pdf(y)) == pytest.approx(ref_ll, abs=1e-10)
+    torch.testing.assert_close(d.mean(), torch.full((30,), mean))
     vol = d.volatility(y)
     torch.testing.assert_close(vol["variance"], t(ref_h), rtol=1e-12, atol=1e-12)
     torch.testing.assert_close(vol["std"], t(np.sqrt(ref_h)), rtol=1e-12, atol=1e-12)
-    torch.testing.assert_close(vol["standardized_residuals"], (y - mu) / vol["std"], rtol=1e-12, atol=1e-12)
+    torch.testing.assert_close(vol["standardized_residuals"], (y - mean) / vol["std"], rtol=1e-12, atol=1e-12)
 
 
-def test_garch_time_varying_mu_matches_reference():
+def test_garch_time_varying_mean_matches_reference():
     g = torch.Generator().manual_seed(105)
     y = torch.randn(25, generator=g)
-    mu = 0.3 * torch.randn(25, generator=g)
-    d = GARCH(0.05, 0.1, 0.82, mu=mu, dist="student_t", df=6.0)
-    ref_ll, ref_h = reference_garch(y, 0.05, 0.1, 0.82, mu=mu, dist="student_t", df=6.0)
+    mean = 0.3 * torch.randn(25, generator=g)
+    d = GARCH(0.05, 0.1, 0.82, mean=mean, df=6.0)
+    ref_ll, ref_h = reference_garch(y, 0.05, 0.1, 0.82, mean=mean, df=6.0)
     assert float(d.log_pdf(y)) == pytest.approx(ref_ll, abs=1e-10)
     torch.testing.assert_close(d.volatility(y)["variance"], t(ref_h), rtol=1e-12, atol=1e-12)
 
@@ -119,34 +120,34 @@ def test_garch_time_varying_mu_matches_reference():
 # ---------------------------------------------------------------------------
 # Finite-difference gradient checks (Normal & Student-t, GARCH(1,1) & (2,2), batched)
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize("dist", ["normal", "student_t"])
+@pytest.mark.parametrize("use_t", [False, True])
 @pytest.mark.parametrize("explicit_init", [False, True])
-def test_garch11_gradients_match_finite_differences(dist, explicit_init):
+def test_garch11_gradients_match_finite_differences(use_t, explicit_init):
     y = torch.randn(22, generator=torch.Generator().manual_seed(110))
-    params = {"omega": t(0.08), "alpha": t(0.14), "beta": t(0.75), "mu": t(0.05)}
-    if dist == "student_t":
+    params = {"omega": t(0.08), "alpha": t(0.14), "beta": t(0.75), "mean": t(0.05)}
+    if use_t:
         params["df"] = t(6.5)
     if explicit_init:
         params["init_var"] = t(0.7)
     make = lambda p: GARCH(
-        p["omega"], p["alpha"], p["beta"], mu=p["mu"], dist=dist, df=p.get("df"), init_var=p.get("init_var")
+        p["omega"], p["alpha"], p["beta"], mean=p["mean"], df=p.get("df"), init_var=p.get("init_var")
     )
     _fd_check_garch(make, params, y)
 
 
-@pytest.mark.parametrize("dist", ["normal", "student_t"])
-def test_garch22_and_time_varying_mu_gradients_match_finite_differences(dist):
+@pytest.mark.parametrize("use_t", [False, True])
+def test_garch22_and_time_varying_mean_gradients_match_finite_differences(use_t):
     g = torch.Generator().manual_seed(115)
     y = torch.randn(20, generator=g)
     params = {
         "omega": t(0.06),
         "alpha": t([0.11, 0.07]),
         "beta": t([0.45, 0.25]),
-        "mu": 0.2 * torch.randn(20, generator=g),
+        "mean": 0.2 * torch.randn(20, generator=g),
     }
-    if dist == "student_t":
+    if use_t:
         params["df"] = t(7.0)
-    make = lambda p: GARCH(p["omega"], p["alpha"], p["beta"], mu=p["mu"], dist=dist, df=p.get("df"))
+    make = lambda p: GARCH(p["omega"], p["alpha"], p["beta"], mean=p["mean"], df=p.get("df"))
     _fd_check_garch(make, params, y)
 
 
@@ -156,10 +157,10 @@ def test_garch_batched_parameters_and_gradients_agree_with_loop():
     omega = t([0.05, 0.10, 0.15])
     alpha = t([[0.10, 0.05], [0.15, 0.04], [0.08, 0.09]])
     beta = t([[0.60, 0.15], [0.50, 0.20], [0.55, 0.18]])
-    mu = t([0.02, -0.05, 0.10])
+    mean = t([0.02, -0.05, 0.10])
     df = t([5.0, 8.0, 12.0])
 
-    d = GARCH(omega, alpha, beta, mu=mu, dist="student_t", df=df)
+    d = GARCH(omega, alpha, beta, mean=mean, df=df)
     assert d.batch_shape == (3,)
     lp = d.log_pdf(y)
     assert lp.shape == (2, 3)
@@ -167,10 +168,10 @@ def test_garch_batched_parameters_and_gradients_agree_with_loop():
     gy = d.log_pdf_grad(y)
 
     for c in range(3):
-        one = GARCH(omega[c], alpha[c], beta[c], mu=mu[c], dist="student_t", df=df[c])
+        one = GARCH(omega[c], alpha[c], beta[c], mean=mean[c], df=df[c])
         torch.testing.assert_close(lp[:, c], one.log_pdf(y[:, c]), rtol=1e-11, atol=1e-11)
         g1 = one.log_pdf_param_grads(y[:, c])
-        for k in ("omega", "alpha", "beta", "mu", "df"):
+        for k in ("omega", "alpha", "beta", "mean", "df"):
             torch.testing.assert_close(grads[k][:, c], g1[k], rtol=1e-10, atol=1e-10)
         torch.testing.assert_close(gy[:, c], one.log_pdf_grad(y[:, c]), rtol=1e-10, atol=1e-10)
 
@@ -208,7 +209,7 @@ def test_invalid_or_nonstationary_parameters_return_minus_inf():
         GARCH(-0.1, 0.1, 0.8),
         GARCH(0.1, -0.05, 0.8),
         GARCH(0.1, 0.3, 0.75),  # alpha + beta >= 1 with init_var=None
-        GARCH(0.1, 0.1, 0.8, dist="student_t", df=1.8),  # df <= 2
+        GARCH(0.1, 0.1, 0.8, df=1.8),  # df <= 2
         GARCH(0.1, 0.1, 0.8, init_var=-0.5),
     ]
     for d in bad_cases:
@@ -224,62 +225,57 @@ def test_invalid_or_nonstationary_parameters_return_minus_inf():
 # ---------------------------------------------------------------------------
 # Sampling & forecasting moments
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize("dist,df", [("normal", None), ("student_t", 8.0)])
-def test_garch_sample_and_forecast_moments(dist, df):
-    omega, alpha, beta, mu = 0.08, 0.12, 0.78, 0.05
+@pytest.mark.parametrize("df", [None, 8.0])
+def test_garch_sample_and_forecast_moments(df):
+    omega, alpha, beta, mean = 0.08, 0.12, 0.78, 0.05
     uncond_var = omega / (1.0 - alpha - beta)
-    d = GARCH(omega, alpha, beta, mu=mu, dist=dist, df=df, n_steps=40)
+    d = GARCH(omega, alpha, beta, mean=mean, df=df, n_steps=40)
 
     torch.manual_seed(0)
     samples = d.sample(15000)
     assert samples.shape == (15000, 40)
-    assert float(samples.mean()) == pytest.approx(mu, abs=0.04)
-    # Variance at every step equals the unconditional stationary variance
+    assert float(samples.mean()) == pytest.approx(mean, abs=0.04)
     assert float(samples[:, 0].var()) == pytest.approx(uncond_var, rel=0.08)
     assert float(samples[:, -1].var()) == pytest.approx(uncond_var, rel=0.08)
 
-    # Multi-step forecast conditional variance matches exact analytical formula:
-    # E[h_{T+k} | F_{T-1}] = uncond_var + (alpha + beta)^k * (h_T - uncond_var)
     y_hist = samples[0]
     vol_hist = d.volatility(y_hist)
-    h_T = omega + alpha * float((y_hist[-1] - mu) ** 2) + beta * float(vol_hist["variance"][-1])
+    h_T = omega + alpha * float((y_hist[-1] - mean) ** 2) + beta * float(vol_hist["variance"][-1])
 
     fc = d.forecast(y_hist, steps=5, n_samples=15000)
     assert fc["observations"].shape == (15000, 5)
     assert fc["variance"].shape == (15000, 5)
     assert fc["std"].shape == (15000, 5)
-    # 1-step-ahead variance is deterministic given y_hist
     torch.testing.assert_close(fc["variance"][:, 0], torch.full((15000,), h_T), rtol=1e-11, atol=1e-11)
     for k in range(5):
         expected_var = uncond_var + ((alpha + beta) ** k) * (h_T - uncond_var)
         assert float(fc["variance"][:, k].mean()) == pytest.approx(expected_var, rel=0.04)
-        assert float(fc["observations"][:, k].mean()) == pytest.approx(mu, abs=0.04)
+        assert float(fc["observations"][:, k].mean()) == pytest.approx(mean, abs=0.04)
 
 
 # ---------------------------------------------------------------------------
 # Vectorized chains & end-to-end NUTS recovery
 # ---------------------------------------------------------------------------
-def _garch_model(y, dist="student_t"):
+def _garch_model(y, use_t=True):
     with Model() as model:
         mu = RandomParameter("mu", Normal(0.0, 0.5))
         omega = RandomParameter("omega", HalfNormal(0.3))
         alpha = RandomParameter("alpha", Beta(2.0, 10.0))
         beta = RandomParameter("beta", Beta(8.0, 2.0))
-        if dist == "student_t":
+        if use_t:
             df_excess = RandomParameter("df_excess", Exponential(0.15))
             df = 2.0 + df_excess
-            ObservedParameter("y", GARCH(omega, alpha, beta, mu=mu, dist="student_t", df=df), y)
+            ObservedParameter("y", GARCH(omega, alpha, beta, mean=mu, df=df), y)
         else:
-            ObservedParameter("y", GARCH(omega, alpha, beta, mu=mu, dist="normal"), y)
+            ObservedParameter("y", GARCH(omega, alpha, beta, mean=mu), y)
     return model
 
 
-@pytest.mark.parametrize("dist", ["normal", "student_t"])
-def test_batched_garch_model_equals_chain_by_chain(dist):
+@pytest.mark.parametrize("use_t", [False, True])
+def test_batched_garch_model_equals_chain_by_chain(use_t):
     y = torch.randn(30, generator=torch.Generator().manual_seed(130))
-    model = _garch_model(y, dist=dist)
+    model = _garch_model(y, use_t=use_t)
     n_chains = 3
-    # Keep alpha + beta < 1 by shifting unconstrained alpha negative and beta moderate
     values = random_values(model, n_chains, torch.Generator().manual_seed(131))
     values["alpha"] = values["alpha"] * 0.3 - 2.0
     values["beta"] = values["beta"] * 0.3 + 0.5
@@ -300,8 +296,8 @@ def test_batched_garch_model_equals_chain_by_chain(dist):
 
 def test_nuts_recovers_garch11_parameters_and_volatility():
     torch.manual_seed(7)
-    omega_true, alpha_true, beta_true, mu_true = 0.08, 0.14, 0.78, 0.0
-    truth = GARCH(omega_true, alpha_true, beta_true, mu=mu_true, dist="normal", n_steps=160)
+    omega_true, alpha_true, beta_true, mean_true = 0.08, 0.14, 0.78, 0.0
+    truth = GARCH(omega_true, alpha_true, beta_true, mean=mean_true, n_steps=160)
     y = truth.sample(1)[0]
     true_std = truth.volatility(y)["std"]
 
@@ -311,7 +307,7 @@ def test_nuts_recovers_garch11_parameters_and_volatility():
         share = RandomParameter("share", Beta(2.0, 8.0))
         alpha = persistence * share
         beta = persistence * (1.0 - share)
-        ObservedParameter("y", GARCH(omega, alpha, beta, mu=0.0, dist="normal"), y)
+        ObservedParameter("y", GARCH(omega, alpha, beta, mean=0.0), y)
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -326,7 +322,7 @@ def test_nuts_recovers_garch11_parameters_and_volatility():
     assert abs(float(omega_d.mean()) - omega_true) < 3.5 * float(omega_d.std()) + 0.05
     assert abs(float(pers_d.mean()) - (alpha_true + beta_true)) < 3.5 * float(pers_d.std()) + 0.05
 
-    post = GARCH(omega_d, alpha_d, beta_d, mu=0.0, dist="normal")
+    post = GARCH(omega_d, alpha_d, beta_d, mean=0.0)
     vol_post = post.volatility(y)["std"].mean(0)
     corr = float(torch.corrcoef(torch.stack([vol_post, true_std]))[0, 1])
     assert corr > 0.92

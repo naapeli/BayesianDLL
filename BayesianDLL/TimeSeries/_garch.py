@@ -11,6 +11,7 @@ from ..Distributions._distributions import Distribution, _float_dtype, _device, 
 from ..Distributions._resolve import resolve
 from ..Distributions._state_space import ContinuousReal
 from ..Distributions._transforms import IdentityTransform
+from ._sarima import _is_time_varying_offset
 
 _LOG_2PI = math.log(2.0 * math.pi)
 _LOG_PI = math.log(math.pi)
@@ -203,9 +204,9 @@ class GARCH(Distribution):
         \sigma_t^2 = \omega + \sum_{i=1}^q \alpha_i \varepsilon_{t-i}^2
                             + \sum_{j=1}^p \beta_j \sigma_{t-j}^2
 
-    with Gaussian (``dist="normal"``) or unit-variance Student-:math:`t`
-    innovations (``dist="student_t"``, :math:`\nu > 2`, scale
-    :math:`\sigma_t \sqrt{(\nu - 2)/\nu}`).
+    with Gaussian innovations when ``df=None`` (default) or unit-variance
+    Student-:math:`t` innovations when ``df`` (:math:`\nu > 2`) is given
+    (scale :math:`\sigma_t \sqrt{(\nu - 2)/\nu}`).
 
     When ``init_var=None`` (default), pre-sample squared residuals and variances
     start at the stationary variance
@@ -221,35 +222,27 @@ class GARCH(Distribution):
         ARCH weights :math:`\alpha_1, \dots, \alpha_q \ge 0` (scalar or ``(..., q)``).
     beta : float or torch.Tensor or Parameter
         GARCH weights :math:`\beta_1, \dots, \beta_p \ge 0` (scalar or ``(..., p)``).
-    mu : float or torch.Tensor or Parameter, default 0.0
-        Conditional mean (scalar or ``(..., T)``).
-    dist : {"normal", "student_t"}, default "normal"
-        Conditional innovation distribution.
+    mean : float or torch.Tensor or Parameter, default 0.0
+        Conditional mean :math:`\mu_t` (scalar or ``(..., T)``).
     df : float or torch.Tensor or Parameter, optional
-        Student-:math:`t` degrees of freedom :math:`\nu > 2` (required for ``"student_t"``).
+        Student-:math:`t` degrees of freedom :math:`\nu > 2`. When ``None``
+        (default), innovations are Gaussian.
     init_var : float or torch.Tensor or Parameter, optional
         Initial conditional variance :math:`\sigma_0^2 > 0` (``None`` for stationary).
     n_steps : int, optional
-        Series length, required for unconditional :meth:`sample` or using
-        ``GARCH`` as a latent prior.
+        Series length, required for unconditional :meth:`sample`, :meth:`mean`,
+        or using ``GARCH`` as a latent prior.
     """
 
     _batchable = True
 
-    def __init__(self, omega, alpha, beta, mu=0.0, dist="normal", df=None, init_var=None, n_steps=None):
-        if dist not in ("normal", "student_t"):
-            raise ValueError("dist must be 'normal' or 'student_t'.")
-        if dist == "student_t" and df is None:
-            raise ValueError("df (> 2) is required when dist='student_t'.")
-        if dist == "normal" and df is not None:
-            raise ValueError("df is only valid when dist='student_t'.")
+    def __init__(self, omega, alpha, beta, mean=0.0, df=None, init_var=None, n_steps=None):
         super().__init__(IdentityTransform(), ContinuousReal(), ContinuousReal())
 
         self.omega = omega
         self.alpha = alpha
         self.beta = beta
-        self.mu = mu
-        self.dist = dist
+        self._mean = mean
         self.df = df
         self.init_var = init_var
         self.n_steps = None if n_steps is None else int(n_steps)
@@ -259,7 +252,7 @@ class GARCH(Distribution):
         self._q = 1 if self._alpha_scalar else int(resolve(alpha).shape[-1])
         self._p = 1 if self._beta_scalar else int(resolve(beta).shape[-1])
 
-        # Determine whether mu is scalar or time-varying (..., T).
+        # Determine whether mean is scalar or time-varying (..., T).
         other_shapes = [tuple(resolve(omega).shape)]
         other_shapes.append(_batch_of(resolve(alpha), 0 if self._alpha_scalar else 1))
         other_shapes.append(_batch_of(resolve(beta), 0 if self._beta_scalar else 1))
@@ -268,28 +261,18 @@ class GARCH(Distribution):
         if init_var is not None:
             other_shapes.append(tuple(resolve(init_var).shape))
         other_batch = torch.broadcast_shapes(*other_shapes)
-        mu_shape = tuple(resolve(mu).shape)
-        if len(mu_shape) == 0 or mu_shape[-1] == 1:
-            self._mu_time_varying = False
-        elif len(other_batch) > 0 and mu_shape == other_batch:
-            self._mu_time_varying = False
-        elif self.n_steps is not None and mu_shape[-1] == self.n_steps:
-            self._mu_time_varying = True
-        elif len(other_batch) == 0 or len(mu_shape) > len(other_batch):
-            self._mu_time_varying = True
-        else:
-            self._mu_time_varying = False
+        self._mean_time_varying = _is_time_varying_offset(mean, other_batch, self.n_steps)
 
         self._param_event_ndims = {
             "omega": 0,
             "alpha": 0 if self._alpha_scalar else 1,
             "beta": 0 if self._beta_scalar else 1,
-            "mu": 1 if self._mu_time_varying else 0,
+            "_mean": 1 if self._mean_time_varying else 0,
             "df": 0,
             "init_var": 0,
         }
 
-        for param in (omega, alpha, beta, mu, df, init_var):
+        for param in (omega, alpha, beta, mean, df, init_var):
             if param is not None:
                 self.add_dependency(param)
 
@@ -309,7 +292,7 @@ class GARCH(Distribution):
     @property
     def batch_shape(self):
         shapes = []
-        for name in ("omega", "alpha", "beta", "mu", "df", "init_var"):
+        for name in ("omega", "alpha", "beta", "_mean", "df", "init_var"):
             node = getattr(self, name)
             if node is not None:
                 shapes.append(_batch_of(resolve(node), self._param_event_ndims[name]))
@@ -322,11 +305,11 @@ class GARCH(Distribution):
 
     # ------------------------------------------------------------- preparation
     def _resolve_params(self, batch_extra=(), extra_tensors=(), T=None):
-        nodes = (self.omega, self.alpha, self.beta, self.mu, self.df, self.init_var)
+        nodes = (self.omega, self.alpha, self.beta, self._mean, self.df, self.init_var)
         dtype, device = _common_dtype_device(nodes, extra_tensors=extra_tensors)
 
         shapes = [tuple(batch_extra)]
-        for name in ("omega", "alpha", "beta", "mu", "df", "init_var"):
+        for name in ("omega", "alpha", "beta", "_mean", "df", "init_var"):
             node = getattr(self, name)
             if node is not None:
                 shapes.append(_batch_of(resolve(node), self._param_event_ndims[name]))
@@ -343,12 +326,12 @@ class GARCH(Distribution):
         else:
             beta = _expand_batch(to_t(self.beta), B, 1)
 
-        if self._mu_time_varying:
-            mu = _expand_batch(to_t(self.mu), B, 1)
-            if T is not None and mu.shape[-1] not in (1, T):
-                raise ValueError(f"Time-varying mu has length {mu.shape[-1]}, expected {T}.")
+        if self._mean_time_varying:
+            mean = _expand_batch(to_t(self._mean), B, 1)
+            if T is not None and mean.shape[-1] not in (1, T):
+                raise ValueError(f"Time-varying mean has length {mean.shape[-1]}, expected {T}.")
         else:
-            mu = _expand_batch(to_t(self.mu), B, 0)[..., None]
+            mean = _expand_batch(to_t(self._mean), B, 0)[..., None]
 
         df = _expand_batch(to_t(self.df), B, 0) if self.df is not None else None
         init_var = _expand_batch(to_t(self.init_var), B, 0) if self.init_var is not None else None
@@ -357,7 +340,7 @@ class GARCH(Distribution):
             "omega": omega,
             "alpha": alpha,
             "beta": beta,
-            "mu": mu,
+            "mean": mean,
             "df": df,
             "init_var": init_var,
             "B": B,
@@ -375,11 +358,11 @@ class GARCH(Distribution):
 
         p = self._resolve_params(batch_extra=y.shape[:-1], extra_tensors=(y,), T=T)
         B, dtype, device = p["B"], p["dtype"], p["device"]
-        omega, alpha, beta, mu, df, init_var = p["omega"], p["alpha"], p["beta"], p["mu"], p["df"], p["init_var"]
+        omega, alpha, beta, mean, df, init_var = p["omega"], p["alpha"], p["beta"], p["mean"], p["df"], p["init_var"]
 
         y_t = y.to(dtype=dtype, device=device)
         y_exp = y_t.expand(*B, T)
-        eps = y_exp - mu  # (*B, T)
+        eps = y_exp - mean  # (*B, T)
         eps2 = eps ** 2
 
         ok = (omega > 0) & (alpha >= 0).all(-1) & (beta >= 0).all(-1)
@@ -416,7 +399,7 @@ class GARCH(Distribution):
         ok = ok & (h_tm > 0).all(0) & torch.isfinite(h_tm).all(0)
         h_safe = torch.where(h_tm > 0, h_tm, torch.ones_like(h_tm))
 
-        if self.dist == "normal":
+        if self.df is None:
             ll = -0.5 * (T * _LOG_2PI + torch.log(h_safe).sum(0) + (eps2_tm / h_safe).sum(0))
         else:
             df_safe = torch.where(df > 2.0, df, torch.full_like(df, 3.0))
@@ -461,7 +444,7 @@ class GARCH(Distribution):
         omega, alpha, beta, h_init = s["omega_safe"], s["alpha_safe"], s["beta_safe"], s["h_init"]
         ok = s["ok"]
 
-        if self.dist == "normal":
+        if self.df is None:
             deps_direct = -eps_tm / h_tm
             dh_direct = 0.5 * (eps2_tm - h_tm) / (h_tm ** 2)
             g_df = None
@@ -506,10 +489,10 @@ class GARCH(Distribution):
         if self._beta_scalar:
             g_beta = g_beta[..., 0]
 
-        if self._mu_time_varying:
-            g_mu = -g_eps
+        if self._mean_time_varying:
+            g_mean = -g_eps
         else:
-            g_mu = -g_eps.sum(-1)
+            g_mean = -g_eps.sum(-1)
 
         def mask_zero(val):
             m = ok.reshape(ok.shape + (1,) * (val.ndim - ok.ndim))
@@ -527,7 +510,7 @@ class GARCH(Distribution):
         add("omega", self.omega, g_omega)
         add("alpha", self.alpha, g_alpha)
         add("beta", self.beta, g_beta)
-        add("mu", self.mu, g_mu)
+        add("mean", self._mean, g_mean)
         if self.df is not None:
             add("df", self.df, g_df)
         if self.init_var is not None:
@@ -544,6 +527,12 @@ class GARCH(Distribution):
         return g_y.sum_to_size(y_t.shape) if g_y.shape != y_t.shape else g_y
 
     # ------------------------------------------------------- companion methods
+    def mean(self):
+        """Marginal mean of shape ``(*batch_shape, n_steps)``."""
+        N = self._length()
+        p = self._resolve_params(T=N)
+        return p["mean"].expand(*p["B"], N).clone()
+
     def volatility(self, y):
         """Compute conditional variance, volatility (std), and standardized residuals for ``y``.
 
@@ -563,7 +552,7 @@ class GARCH(Distribution):
 
     def _draw_unit_innovations(self, shape, df, dtype, device):
         z = torch.randn(shape, dtype=dtype, device=device)
-        if self.dist == "normal":
+        if df is None:
             return z
         # Standardized Student-t with unit variance: t_nu * sqrt((nu - 2) / nu)
         df_exp = df.expand(shape)
@@ -625,7 +614,7 @@ class GARCH(Distribution):
             raise self._no_reparam()
         N = self._length()
         p = self._resolve_params(T=N)
-        omega, alpha, beta, mu, df, init_var = p["omega"], p["alpha"], p["beta"], p["mu"], p["df"], p["init_var"]
+        omega, alpha, beta, mean, df, init_var = p["omega"], p["alpha"], p["beta"], p["mean"], p["df"], p["init_var"]
 
         if not bool(((omega > 0) & (alpha >= 0).all(-1) & (beta >= 0).all(-1)).all()):
             raise ValueError("GARCH sampling requires omega > 0, alpha >= 0, beta >= 0.")
@@ -644,10 +633,10 @@ class GARCH(Distribution):
 
         e2_hist = [h_init] * self._q
         h_hist = [h_init] * self._p
-        y_out, _, _ = self._simulate_paths(n_samples, N, omega, alpha, beta, mu, df, e2_hist, h_hist)
+        y_out, _, _ = self._simulate_paths(n_samples, N, omega, alpha, beta, mean, df, e2_hist, h_hist)
         return y_out
 
-    def forecast(self, y, steps, n_samples=1, future_mu=None):
+    def forecast(self, y, steps, n_samples=1, future_mean=None):
         """Simulate future observations and conditional volatility paths given ``y``.
 
         Parameters
@@ -658,9 +647,9 @@ class GARCH(Distribution):
             Forecast horizon.
         n_samples : int, default 1
             Number of simulated futures per batch element.
-        future_mu : float or torch.Tensor, optional
+        future_mean : float or torch.Tensor, optional
             Conditional mean for the forecast period, scalar or shape ``(..., steps)``
-            (required when the model has a time-varying ``mu``).
+            (required when the model has a time-varying ``mean``).
 
         Returns
         -------
@@ -668,8 +657,8 @@ class GARCH(Distribution):
             ``{"observations": (n_samples, *B, steps), "variance": (n_samples, *B, steps),
             "std": (n_samples, *B, steps)}``.
         """
-        if self._mu_time_varying and future_mu is None:
-            raise ValueError("The model has a time-varying mu: give future_mu for the forecast period.")
+        if self._mean_time_varying and future_mean is None:
+            raise ValueError("The model has a time-varying mean: give future_mean for the forecast period.")
 
         s = self._evaluate(y, allow_sample_var_fallback=True)
         B, dtype, device = s["B"], s["dtype"], s["device"]
@@ -680,16 +669,16 @@ class GARCH(Distribution):
         if df is not None and not bool((df > 2.0).all()):
             raise ValueError("GARCH Student-t forecast requires df > 2.")
 
-        if future_mu is not None:
-            fmu = torch.as_tensor(future_mu, dtype=dtype, device=device)
-            if fmu.ndim == 0 or fmu.shape[-1] == 1:
+        if future_mean is not None:
+            fmu = torch.as_tensor(future_mean, dtype=dtype, device=device)
+            if fmu.ndim == 0 or (fmu.shape[-1] == 1 and steps != 1):
                 mu_steps = fmu.expand(*B, 1) if fmu.ndim > 0 else fmu.reshape(*([1] * len(B)), 1).expand(*B, 1)
             else:
                 if fmu.shape[-1] != steps:
-                    raise ValueError(f"future_mu has length {fmu.shape[-1]}, expected {steps}.")
+                    raise ValueError(f"future_mean has length {fmu.shape[-1]}, expected {steps}.")
                 mu_steps = _expand_batch(fmu, B, 1)
         else:
-            mu_steps = s["mu"]  # (*B, 1)
+            mu_steps = s["mean"]  # (*B, 1)
 
         T = s["T"]
         h_init = s["h_init"]

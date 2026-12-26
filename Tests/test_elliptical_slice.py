@@ -16,7 +16,7 @@ from BayesianDLL.Distributions import (
 from BayesianDLL.GP import LatentGP, RBF
 from BayesianDLL.Samplers import EllipticalSlice, SamplingBlock
 from BayesianDLL.Samplers._sample import _build_blocks, _select_sampler
-from BayesianDLL.TimeSeries import AR, Constant, Integrated, Level, Seasonal, TimeSeries, Trend
+from BayesianDLL.TimeSeries import Level, SARIMA, Seasonal, TimeSeries, Trend
 
 
 def _conjugate_mvn_posterior(mu0, cov0, obs_prec, obs_sum):
@@ -242,7 +242,7 @@ def test_ar1_posterior_and_hierarchical_blocks():
 
     with Model() as model:
         mu = RandomParameter("mu", Normal(0.0, 2.0), sampler="elliptical_slice")
-        x = RandomParameter("x", TimeSeries(AR(phi, 0.5) + Constant(mu), n_steps=T), sampler="elliptical_slice")
+        x = RandomParameter("x", SARIMA(ar=phi, scale=0.5, mean=mu, n_steps=T), sampler="elliptical_slice")
         ObservedParameter("y", Normal(x, 0.4), y_obs)
 
     blocks = _build_blocks(model)
@@ -299,13 +299,15 @@ def test_elliptical_slice_validation_and_errors():
     with pytest.raises(ValueError, match="continuous Gaussian"):
         _build_blocks(discrete)
 
-    with Model() as integrated_ts:
-        RandomParameter("x", TimeSeries(Integrated(AR(torch.tensor([0.5]), 1.0), d=1), n_steps=5), sampler="elliptical_slice")
-    with pytest.raises(ValueError, match="Integrated"):
-        _build_blocks(integrated_ts)
+    # State-space integrated SARIMA works as an ESS prior
+    with Model() as integrated_sarima:
+        x = RandomParameter("x", SARIMA(ar=torch.tensor([0.5]), d=1, scale=0.5, init_var=4.0, n_steps=6), sampler="elliptical_slice")
+        ObservedParameter("y", Normal(x, 0.5), torch.zeros(6, dtype=torch.float64))
+    int_res = integrated_sarima.sample(40, 20, n_chains=1, progress_bar=False, check_convergence=False, seed=4)
+    assert int_res["x"].shape == (1, 40, 6) and torch.isfinite(int_res["x"]).all()
 
     with Model() as nonstationary_ar:
-        RandomParameter("x", TimeSeries(AR(torch.tensor([1.2]), 1.0), n_steps=5), sampler="elliptical_slice")
+        RandomParameter("x", SARIMA(ar=torch.tensor([1.2]), scale=1.0, n_steps=5), sampler="elliptical_slice")
     with pytest.raises(ValueError, match="stationary"):
         _build_blocks(nonstationary_ar)
 

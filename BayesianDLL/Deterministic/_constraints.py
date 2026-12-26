@@ -70,7 +70,7 @@ class StationaryAR(_Block):
     --------
     >>> pacf = RandomParameter("pacf", Uniform(-torch.ones(3), torch.ones(3)))
     >>> phi = StationaryAR("phi", pacf)                    # always a stationary AR(3)
-    >>> y = ObservedParameter("y", TimeSeries(AR(phi, sigma), n_steps=200), data)
+    >>> y = ObservedParameter("y", SARIMA(ar=phi, scale=sigma), data)
     """
 
     def __init__(self, name, pacf):
@@ -120,7 +120,7 @@ class InvertibleMA(_Block):
     --------
     >>> pacf = RandomParameter("pacf", Uniform(-torch.ones(2), torch.ones(2)))
     >>> theta = InvertibleMA("theta", pacf)                # always an invertible MA(2)
-    >>> y = ObservedParameter("y", TimeSeries(ARMA(ma=theta, scale=sigma)), data)
+    >>> y = ObservedParameter("y", SARIMA(ma=theta, scale=sigma), data)
     """
 
     def __init__(self, name, pacf):

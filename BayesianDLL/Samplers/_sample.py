@@ -67,6 +67,7 @@ def _normalize_sampler_name(sampler):
 
 def _gaussian_prior_error(model, name):
     from ..Distributions._distributions import Normal, MultivariateNormal
+    from ..TimeSeries._sarima import SARIMA
     from ..TimeSeries._timeseries import TimeSeries
 
     param = model.params[name]
@@ -81,13 +82,13 @@ def _gaussian_prior_error(model, name):
             f"The elliptical slice sampler cannot be used on '{name}' because its prior depends "
             f"on a marginalized parameter."
         )
-    if isinstance(dist, TimeSeries):
+    if isinstance(dist, (TimeSeries, SARIMA)):
         return dist._ess_validation_error(name)
     if isinstance(dist, (Normal, MultivariateNormal)):
         return None
     return (
         f"The elliptical slice sampler requires a Gaussian prior "
-        f"(Normal, MultivariateNormal, or undifferenced TimeSeries), "
+        f"(Normal, MultivariateNormal, TimeSeries, or SARIMA), "
         f"but '{name}' has {type(dist).__name__}."
     )
 
@@ -139,6 +140,7 @@ def _build_ess_prior_fn(model, param_names, slices):
     """Build a callable returning ``(mu_flat, nu_flat)`` for an ESS block given current parent values."""
     from ..Distributions._distributions import Normal, MultivariateNormal
     from ..Distributions._resolve import resolve
+    from ..TimeSeries._sarima import SARIMA
     from ..TimeSeries._timeseries import TimeSeries
 
     specs = []
@@ -173,7 +175,7 @@ def _build_ess_prior_fn(model, param_names, slices):
                         mvn_cache[name] = (mu, L)
                 eps = torch.randn(*batch, dim, 1, dtype=dtype, device=device)
                 nu = (L @ eps).squeeze(-1)
-            elif isinstance(dist, TimeSeries):
+            elif isinstance(dist, (TimeSeries, SARIMA)):
                 mu, nu = dist._ess_prior_draw(shape, dtype, device, cache=ts_cache, cache_key=name)
             else:
                 raise ValueError(f"Unsupported distribution for elliptical slice sampling: {type(dist).__name__}")

@@ -24,8 +24,8 @@ Top-level building blocks (``Model``, ``RandomParameter``, ``ObservedParameter``
   variational inference, and Expectation-Maximisation (EM).
 - **GP:** Exact, latent, sparse, warped, derivative, and structured Gaussian
   processes, kernels, and mean functions.
-- **TimeSeries:** Composable Gaussian time series (``TimeSeries``),
-  ``StateSpace``, ``VAR``, ``HMM``, and ``GARCH`` models.
+- **TimeSeries:** Composable Gaussian structural time series (``TimeSeries``),
+  ``SARIMA``, ``StateSpace``, ``VAR``, ``HMM``, and ``GARCH`` models.
 - **Evaluation:** Convergence and VI diagnostics, posterior summaries, SBC,
   model comparison (PSIS-LOO, WAIC), posterior predictive checks, and plotting.
 

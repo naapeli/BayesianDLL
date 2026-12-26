@@ -1,4 +1,4 @@
-"""Tests for composable TimeSeries models and all structural / AR / ARMA / WhiteNoise / Constant components."""
+"""Tests for composable structural TimeSeries models (Level, Trend, Seasonal, Cycle, WhiteNoise, and + offsets)."""
 
 import math
 import warnings
@@ -6,17 +6,11 @@ import warnings
 import pytest
 import torch
 
-from BayesianDLL import Data, Model, ObservedParameter, RandomParameter
-from BayesianDLL.Deterministic import StationaryAR
-from BayesianDLL.Distributions import HalfNormal, Normal, Uniform
+from BayesianDLL import Data, DeterministicParameter, Model, ObservedParameter, RandomParameter
+from BayesianDLL.Distributions import HalfNormal, Normal
 from BayesianDLL.TimeSeries import (
-    AR,
-    ARMA,
     Component,
-    Constant,
     Cycle,
-    Exogenous,
-    Integrated,
     Level,
     Seasonal,
     StateSpace,
@@ -122,7 +116,7 @@ def test_smooth_trend_exact_equivalence_with_statespace():
     torch.testing.assert_close(fc_ts_2d, fc_ss, rtol=1e-12, atol=1e-12)
 
 
-def test_local_level_plus_dummy_seasonal_plus_exog_and_multiple_whitenoise():
+def test_local_level_plus_dummy_seasonal_plus_direct_offset_and_multiple_whitenoise():
     g = torch.Generator().manual_seed(1)
     T_len = 20
     y = torch.randn(T_len, generator=g)
@@ -132,7 +126,7 @@ def test_local_level_plus_dummy_seasonal_plus_exog_and_multiple_whitenoise():
     comp = (
         Level(scale=0.3, init_mean=1.2, init_var=10.0)
         + Seasonal(4, scale=0.2, method="dummy", init_var=5.0)
-        + Exogenous(X, beta)
+        + (X @ beta)
         + WhiteNoise(0.3)
         + WhiteNoise(0.4)  # 0.3^2 + 0.4^2 = 0.5^2 = 0.25
     )
@@ -244,33 +238,13 @@ def test_gradients_cycle(stationary):
     _fd_check_distribution(make, params, y)
 
 
-@pytest.mark.parametrize("order,init", [(1, "stationary"), (2, "stationary"), (2, "normal")])
-def test_gradients_ar_component(order, init):
-    y = torch.randn(16, generator=torch.Generator().manual_seed(14))
-    y[3] = math.nan
-    phi = t([0.6]) if order == 1 else t([0.5, -0.25])
-    params = {
-        "ar.phi": phi,
-        "ar.scale": t(0.4),
-        "noise.scale": t(0.3),
-    }
-    if init == "normal":
-        params["ar.init_cov"] = t([[1.5, 0.2], [0.2, 1.5]])
-    make = lambda p: TimeSeries(
-        AR(p["ar.phi"], p["ar.scale"], init=init, init_cov=p.get("ar.init_cov"))
-        + WhiteNoise(p["noise.scale"])
-    )
-    _fd_check_distribution(make, params, y)
-
-
-def test_gradients_composite_all_components_and_exogenous():
+def test_gradients_composite_all_components_and_direct_offsets():
     g = torch.Generator().manual_seed(15)
     N = 18
     y = torch.randn(N, generator=g)
     y[5] = math.nan
     y[11] = math.nan
-    X2 = torch.randn(N, 2, generator=g)
-    x1 = torch.randn(N, generator=g)
+    reg_vec = torch.randn(N, generator=g)
 
     params = {
         "trend.slope_scale": t(0.1),
@@ -280,16 +254,8 @@ def test_gradients_composite_all_components_and_exogenous():
         "cyc.period": t(6.0),
         "cyc.damping": t(0.8),
         "cyc.scale": t(0.25),
-        "ar.phi": t([0.5, -0.2]),
-        "ar.scale": t(0.3),
-        "arma.ar": t([0.35]),
-        "arma.ma": t([0.2]),
-        "arma.scale": t(0.25),
-        "reg2.coefs": t([0.8, -0.5]),
-        "reg2.features": X2,
-        "reg1.coefs": t(0.4),
-        "reg1.features": x1,
-        "const.value": t(1.2),
+        "offset.value": reg_vec,
+        "offset_2.value": t(1.2),
         "noise.scale": t(0.5),
     }
 
@@ -298,11 +264,8 @@ def test_gradients_composite_all_components_and_exogenous():
             Trend(p["trend.slope_scale"], level_scale=p["trend.level_scale"], damping=p["trend.damping"], name="trend")
             + Seasonal(4, scale=p["seas.scale"], method="trigonometric", name="seas")
             + Cycle(p["cyc.period"], p["cyc.damping"], p["cyc.scale"], name="cyc")
-            + AR(p["ar.phi"], p["ar.scale"], name="ar")
-            + ARMA(ar=p["arma.ar"], ma=p["arma.ma"], scale=p["arma.scale"], name="arma")
-            + Exogenous(p["reg2.features"], p["reg2.coefs"], name="reg2")
-            + Exogenous(p["reg1.features"], p["reg1.coefs"], name="reg1")
-            + Constant(p["const.value"], name="const")
+            + p["offset.value"]
+            + p["offset_2.value"]
             + WhiteNoise(p["noise.scale"], name="noise")
         )
         return TimeSeries(comp)
@@ -315,10 +278,6 @@ def test_gradients_composite_all_components_and_exogenous():
 # ---------------------------------------------------------------------------
 def test_unstable_stationary_components_return_minus_inf():
     y = torch.randn(12)
-    ts_ar = TimeSeries(Trend(0.1) + AR(t([1.2]), 0.5) + WhiteNoise(0.5))
-    assert float(ts_ar.log_pdf(y)) == -math.inf
-    assert all(torch.all(g == 0) for g in ts_ar.log_pdf_param_grads(y).values())
-
     ts_cyc = TimeSeries(Cycle(period=8.0, damping=1.05, scale=0.3) + WhiteNoise(0.5))
     assert float(ts_cyc.log_pdf(y)) == -math.inf
     assert all(torch.all(g == 0) for g in ts_cyc.log_pdf_param_grads(y).values())
@@ -337,13 +296,14 @@ def test_decompose_sum_equals_total_signal_and_handles_missing_data():
     N = 24
     X = torch.randn(N, 2, generator=g)
     beta = t([1.2, -0.8])
+    reg_term = X @ beta
     ts = TimeSeries(
         [
             Trend(slope_scale=0.05, level_scale=0.1, name="trend"),
             Seasonal(4, scale=0.1, method="trigonometric", name="seasonal"),
             Cycle(period=10.0, damping=0.85, scale=0.2, name="cycle"),
-            Exogenous(X, beta, name="reg"),
-            Constant(2.0, name="mean"),
+            reg_term,
+            2.0,
             WhiteNoise(0.4),
         ],
         n_steps=N,
@@ -360,16 +320,16 @@ def test_decompose_sum_equals_total_signal_and_handles_missing_data():
 
     for method, state_key in (("smooth", "smoothed_mean"), ("filter", "filtered_mean")):
         dec = ts.decompose(y_miss, method=method)
-        assert set(dec.keys()) == {"trend", "seasonal", "cycle", "reg", "mean"}
+        assert set(dec.keys()) == {"trend", "seasonal", "cycle", "offset", "offset_2"}
         total = sum(dec[k]["mean"] for k in dec)
         expected = (sm[state_key] @ Z[0]) + d
         torch.testing.assert_close(total, expected, rtol=1e-11, atol=1e-11)
         for k in ("trend", "seasonal", "cycle"):
             assert (dec[k]["variance"] >= 0).all()
             torch.testing.assert_close(dec[k]["std"], dec[k]["variance"].sqrt())
-        torch.testing.assert_close(dec["reg"]["mean"], X @ beta)
-        torch.testing.assert_close(dec["mean"]["mean"], torch.full((N,), 2.0))
-        torch.testing.assert_close(dec["reg"]["variance"], torch.zeros(N))
+        torch.testing.assert_close(dec["offset"]["mean"], reg_term)
+        torch.testing.assert_close(dec["offset_2"]["mean"], torch.full((N,), 2.0))
+        torch.testing.assert_close(dec["offset"]["variance"], torch.zeros(N))
 
     torch.manual_seed(99)
     dec_s = ts.decompose(y_miss, method="sample", n_samples=6)
@@ -381,63 +341,63 @@ def test_decompose_sum_equals_total_signal_and_handles_missing_data():
     torch.testing.assert_close(total_s, expected_s, rtol=1e-11, atol=1e-11)
 
 
-def test_duplicate_component_names_and_forecast_with_exogenous():
+def test_duplicate_component_names_and_forecast_with_offsets():
     g = torch.Generator().manual_seed(21)
     N, H = 20, 6
-    x1 = torch.randn(N, generator=g)
-    x2 = torch.randn(N, 2, generator=g)
+    off1 = torch.randn(N, generator=g)
+    off2 = torch.randn(N, generator=g)
     ts = TimeSeries(
         Cycle(6.0, 0.8, 0.2)
         + Cycle(14.0, 0.9, 0.15)
-        + Exogenous(x1, 0.5)
-        + Exogenous(x2, t([1.0, -0.5]))
+        + off1
+        + off2
+        + 1.5
         + WhiteNoise(0.3)
     )
-    assert ts.component_names == ("cycle", "cycle_2", "exogenous", "exogenous_2", "noise")
+    assert ts.component_names == ("cycle", "cycle_2", "offset", "offset_2", "offset_3", "noise")
     y = torch.randn(N, generator=g)
     dec = ts.decompose(y)
-    assert set(dec.keys()) == {"cycle", "cycle_2", "exogenous", "exogenous_2"}
+    assert set(dec.keys()) == {"cycle", "cycle_2", "offset", "offset_2", "offset_3"}
 
-    with pytest.raises(ValueError, match="future_features"):
+    with pytest.raises(ValueError, match="future_offset"):
         ts.forecast(y, H)
-    fc = ts.forecast(y, H, n_samples=5, future_features={"exogenous": torch.randn(H), "exogenous_2": torch.randn(H, 2)})
-    assert fc.shape == (5, H) and torch.isfinite(fc).all()
+    # Works with either a single combined tensor or a dict keyed by offset name
+    fc1 = ts.forecast(y, H, n_samples=5, future_offset=torch.randn(H))
+    fc2 = ts.forecast(y, H, n_samples=5, future_offset={"offset": torch.randn(H), "offset_2": torch.randn(H)})
+    assert fc1.shape == (5, H) and torch.isfinite(fc1).all()
+    assert fc2.shape == (5, H) and torch.isfinite(fc2).all()
 
 
 # ---------------------------------------------------------------------------
-# Vectorized batching and Model DAG / NUTS integration
+# Vectorized batching and Model DAG / NUTS integration (with + on left & right)
 # ---------------------------------------------------------------------------
-def _composite_model():
+def _composite_model(offset_on_left=False):
     g = torch.Generator().manual_seed(30)
     N = 28
     t_idx = torch.arange(N, dtype=torch.float64)
     X = torch.stack([torch.sin(t_idx / 4.0), torch.cos(t_idx / 5.0)], dim=-1)
-    y = 0.08 * t_idx + 0.6 * torch.sin(2 * math.pi * t_idx / 4.0) + X @ t([0.9, -0.5]) + 0.3 * torch.randn(N, generator=g)
+    y = 1.0 + 0.08 * t_idx + 0.6 * torch.sin(2 * math.pi * t_idx / 4.0) + X @ t([0.9, -0.5]) + 0.3 * torch.randn(N, generator=g)
     y[10:13] = math.nan
     with Model() as model:
         slope_sd = RandomParameter("slope_sd", HalfNormal(0.5))
         seas_sd = RandomParameter("seas_sd", HalfNormal(0.5))
-        ar_r = RandomParameter("ar_r", Uniform(-0.9, 0.9), shape=1)
-        ar_phi = StationaryAR("ar_phi", ar_r)
-        ar_sd = RandomParameter("ar_sd", HalfNormal(0.5))
+        alpha = RandomParameter("alpha", Normal(0.0, 2.0))
         beta = RandomParameter("beta", Normal(0.0, 2.0), shape=2)
         obs_sd = RandomParameter("obs_sd", HalfNormal(1.0))
         X_data = Data("X", X)
-        ts = TimeSeries(
-            Trend(slope_scale=slope_sd)
-            + Seasonal(4, scale=seas_sd, method="trigonometric")
-            + AR(ar_phi, ar_sd)
-            + Exogenous(X_data, beta)
-            + WhiteNoise(obs_sd)
-        )
-        ObservedParameter("y", ts, y)
+        if offset_on_left:
+            comp = alpha + X_data @ beta + Trend(slope_scale=slope_sd) + Seasonal(4, scale=seas_sd, method="trigonometric") + WhiteNoise(obs_sd)
+        else:
+            comp = Trend(slope_scale=slope_sd) + Seasonal(4, scale=seas_sd, method="trigonometric") + alpha + X_data @ beta + WhiteNoise(obs_sd)
+        ObservedParameter("y", TimeSeries(comp), y)
     return model
 
 
-def test_model_dag_edges_and_vectorized_batching():
-    model = _composite_model()
+@pytest.mark.parametrize("offset_on_left", [False, True])
+def test_model_dag_edges_and_vectorized_batching(offset_on_left):
+    model = _composite_model(offset_on_left=offset_on_left)
     parents = set(model.graph.predecessors("y"))
-    assert {"slope_sd", "seas_sd", "ar_phi", "ar_sd", "beta", "obs_sd", "X"}.issubset(parents)
+    assert {"slope_sd", "seas_sd", "obs_sd"}.issubset(parents)
 
     n_chains = 3
     values = {k: 0.4 * v for k, v in random_values(model, n_chains, torch.Generator().manual_seed(31)).items()}
@@ -456,7 +416,7 @@ def test_model_dag_edges_and_vectorized_batching():
         torch.testing.assert_close(grads[name], expected_grads[name], rtol=1e-8, atol=1e-9)
 
 
-def test_nuts_recovers_structural_trend_seasonal_exogenous():
+def test_nuts_recovers_structural_trend_seasonal_and_regressor():
     g = torch.Generator().manual_seed(40)
     N = 48
     t_idx = torch.arange(N, dtype=torch.float64)
@@ -472,10 +432,12 @@ def test_nuts_recovers_structural_trend_seasonal_exogenous():
         slope_sd = RandomParameter("slope_sd", HalfNormal(0.3))
         beta = RandomParameter("beta", Normal(0.0, 3.0))
         obs_sd = RandomParameter("obs_sd", HalfNormal(1.5))
+        x_node = Data("x_reg", x_reg)
+        reg = x_node * beta
         ts = TimeSeries(
             Trend(slope_scale=slope_sd, init_cov=25.0 * torch.eye(2))
             + Seasonal(4, method="trigonometric")
-            + Exogenous(x_reg, beta)
+            + reg
             + WhiteNoise(obs_sd)
         )
         ObservedParameter("y", ts, y)
@@ -493,12 +455,13 @@ def test_nuts_recovers_structural_trend_seasonal_exogenous():
     post = TimeSeries(
         Trend(slope_scale=trace["slope_sd"].reshape(-1)[keep], init_cov=25.0 * torch.eye(2))
         + Seasonal(4, method="trigonometric")
-        + Exogenous(x_reg, beta_draws[keep])
+        + (beta_draws[keep].unsqueeze(-1) * x_reg.unsqueeze(0))
         + WhiteNoise(obs_draws[keep])
     )
     dec = post.decompose(y)
     assert dec["trend"]["mean"].shape == (20, N)
     assert dec["seasonal"]["mean"].shape == (20, N)
-    assert dec["exogenous"]["mean"].shape == (20, N)
-    fc = post.forecast(y, steps=6, n_samples=1, future_features=torch.randn(6, generator=g))
+    assert dec["offset"]["mean"].shape == (20, N)
+    x_fut = torch.randn(6, generator=g)
+    fc = post.forecast(y, steps=6, n_samples=1, future_offset=beta_draws[keep].unsqueeze(-1) * x_fut.unsqueeze(0))
     assert fc.shape == (1, 20, 6) and torch.isfinite(fc).all()

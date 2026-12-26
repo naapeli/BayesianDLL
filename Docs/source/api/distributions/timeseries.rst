@@ -1,20 +1,32 @@
 Time Series
 ===========
 
-Composable Gaussian time series (:class:`TimeSeries` and its additive
-components), linear Gaussian :class:`StateSpace` models, :class:`VAR`,
-:class:`HMM`, and :class:`GARCH` volatility models. See
-:doc:`Deterministic </api/BayesianDLL.Deterministic>` for
+Composable Gaussian structural time series (:class:`TimeSeries` and its additive
+components), standalone :class:`SARIMA` / SARIMAX models, linear Gaussian
+:class:`StateSpace` models, :class:`VAR`, :class:`HMM`, and :class:`GARCH`
+volatility models. See :doc:`Deterministic </api/BayesianDLL.Deterministic>` for
 :class:`~BayesianDLL.Deterministic.StationaryAR` and
 :class:`~BayesianDLL.Deterministic.InvertibleMA`.
 
 .. currentmodule:: BayesianDLL.TimeSeries
 
-Composable Time Series
-----------------------
+SARIMA / SARIMAX
+----------------
 
-Combine components with ``+`` (and optionally wrap them in :class:`Integrated`)
-inside :class:`TimeSeries`.
+Standalone Gaussian :math:`\mathrm{SARIMA}(p, d, q)(P, D, Q)_s` distribution
+with state-space integration, optional deterministic mean
+(``mean = alpha + X @ beta``), and optional observation noise.
+
+.. autoclass:: SARIMA
+   :members:
+   :show-inheritance:
+
+Composable Structural Time Series
+---------------------------------
+
+Combine stochastic components with ``+`` (and add normal ``BayesianDLL``
+parameters or deterministic expressions directly via ``+``) inside
+:class:`TimeSeries`.
 
 .. autoclass:: TimeSeries
    :members:
@@ -44,27 +56,7 @@ inside :class:`TimeSeries`.
    :members:
    :show-inheritance:
 
-.. autoclass:: AR
-   :members:
-   :show-inheritance:
-
-.. autoclass:: ARMA
-   :members:
-   :show-inheritance:
-
-.. autoclass:: Exogenous
-   :members:
-   :show-inheritance:
-
-.. autoclass:: Constant
-   :members:
-   :show-inheritance:
-
 .. autoclass:: WhiteNoise
-   :members:
-   :show-inheritance:
-
-.. autoclass:: Integrated
    :members:
    :show-inheritance:
 
