@@ -11,8 +11,8 @@ from ._distributions import (
     _is_integer, _restrict, _sample_shape, _standard_gamma, _uniform, _zero_outside,
 )
 from ._resolve import resolve
-from ._state_space import ContinuousPositive, ContinuousRange, ContinuousReal, DiscreteRange
-from ._transforms import IdentityTransform, LogTransform, LogitTransform, log_sigmoid
+from ._state_space import ContinuousPositive, ContinuousRange, ContinuousReal, ContinuousSimplex, DiscreteRange
+from ._transforms import IdentityTransform, LogTransform, LogitTransform, StickBreakingTransform, log_sigmoid
 
 _LOG_2PI = math.log(2 * math.pi)
 _LOG_PI = math.log(math.pi)
@@ -752,3 +752,166 @@ class VonMises(Distribution):
             theta = torch.where(small, unif, theta)
 
         return ((loc_e + theta + math.pi) % (2 * math.pi)) - math.pi
+
+
+class RelaxedOneHotCategorical(Distribution):
+    r"""Gumbel-Softmax / Concrete distribution on the probability simplex.
+
+    A continuous relaxation of a :math:`K`-way categorical distribution
+    (Maddison et al., 2017; Jang et al., 2017) with temperature
+    :math:`\tau > 0`. Samples are drawn via the Gumbel-Softmax
+    reparameterisation:
+
+    .. math::
+
+        g_k \stackrel{\text{i.i.d.}}{\sim} \mathrm{Gumbel}(0, 1), \qquad
+        y = \mathrm{softmax}\!\left(\frac{\ell + g}{\tau}\right) \in \Delta^{K-1},
+
+    where :math:`\ell_k = \log p_k` are the category logits. As
+    :math:`\tau \to 0`, samples approach one-hot categorical vectors; larger
+    :math:`\tau` yields smoother simplex distributions. Supports reparameterised
+    gradients through :meth:`rsample_vjp` for amortized discrete VAEs under
+    :func:`~BayesianDLL.bbvi`.
+
+    Parameters
+    ----------
+    temperature : float or torch.Tensor or Parameter
+        Positive temperature :math:`\tau > 0`.
+    probs : torch.Tensor or Parameter, optional
+        Event probabilities of shape ``(..., K)``. Exactly one of ``probs`` or
+        ``logits`` must be given.
+    logits : torch.Tensor or Parameter, optional
+        Unnormalized log-probabilities of shape ``(..., K)``. Exactly one of
+        ``probs`` or ``logits`` must be given.
+    """
+
+    has_rsample = True
+    _param_event_ndims = {"probs": 1, "logits": 1}
+
+    def __init__(self, temperature, probs=None, logits=None):
+        _check_exactly_one(["probs", "logits"], [probs, logits])
+        super().__init__(
+            transform=StickBreakingTransform(),
+            state_space=ContinuousSimplex(),
+            transformed_state_space=ContinuousReal(),
+        )
+        self.temperature = temperature
+        self.probs = probs
+        self.logits = logits
+        self.n_categories = int(resolve(probs if probs is not None else logits).shape[-1])
+        if self.n_categories < 2:
+            raise ValueError(f"RelaxedOneHotCategorical requires at least 2 categories, got {self.n_categories}.")
+        self.add_dependency(temperature)
+        self.add_dependency(probs if probs is not None else logits)
+
+    @property
+    def _param(self):
+        return self.probs if self.probs is not None else self.logits
+
+    @property
+    def event_shape(self):
+        return (self.n_categories,)
+
+    @property
+    def batch_shape(self):
+        tau_shape = resolve(self.temperature).shape
+        param_batch = resolve(self._param).shape[:-1]
+        return torch.broadcast_shapes(tau_shape, param_batch)
+
+    def _tau_and_logits(self):
+        tau, param = _as_float(self.temperature, self._param)
+        if tau.ndim > 0 and tau.shape[-1] == 1 and param.ndim > 1:
+            pass
+        tau_col = tau.unsqueeze(-1)
+        if self.logits is not None:
+            logits = param
+        else:
+            logits = torch.log(param.clamp(min=torch.finfo(param.dtype).tiny))
+        return tau, tau_col, logits, param
+
+    def _log_pdf_from_log_x(self, log_x, tau, tau_col, logits):
+        K = self.n_categories
+        u = logits - tau_col * log_x
+        lse = torch.logsumexp(u, dim=-1)
+        log_norm = math.lgamma(K) + (K - 1) * torch.log(tau)
+        return log_norm + u.sum(dim=-1) - log_x.sum(dim=-1) - K * lse
+
+    def log_pdf(self, x):
+        x = torch.as_tensor(x)
+        tau, tau_col, logits, _ = self._tau_and_logits()
+        x_safe = x.to(dtype=logits.dtype, device=logits.device).clamp(min=torch.finfo(logits.dtype).tiny)
+        return self._log_pdf_from_log_x(torch.log(x_safe), tau, tau_col, logits)
+
+    def log_pdf_grad(self, x):
+        x = torch.as_tensor(x)
+        tau, tau_col, logits, _ = self._tau_and_logits()
+        K = self.n_categories
+        x_safe = x.to(dtype=logits.dtype, device=logits.device).clamp(min=torch.finfo(logits.dtype).tiny)
+        u = logits - tau_col * torch.log(x_safe)
+        w = torch.softmax(u, dim=-1)
+        return (-(tau_col + 1.0) + K * tau_col * w) / x_safe
+
+    def log_pdf_param_grads(self, x):
+        x = torch.as_tensor(x)
+        tau, tau_col, logits, param = self._tau_and_logits()
+        K = self.n_categories
+        x_safe = x.to(dtype=logits.dtype, device=logits.device).clamp(min=torch.finfo(logits.dtype).tiny)
+        log_x = torch.log(x_safe)
+        u = logits - tau_col * log_x
+        w = torch.softmax(u, dim=-1)
+
+        grad_logits = 1.0 - K * w
+        grads = {}
+        if self.logits is not None:
+            grads[self.resolve_name("logits", self.logits)] = grad_logits
+        else:
+            grads[self.resolve_name("probs", self.probs)] = grad_logits / param.clamp(min=torch.finfo(param.dtype).tiny)
+
+        grad_tau = (K - 1) / tau - log_x.sum(dim=-1) + K * (w * log_x).sum(dim=-1)
+        grads[self.resolve_name("temperature", self.temperature)] = grad_tau
+        return grads
+
+    def _log_prob_unconstrained(self, x_unconstrained):
+        tau, tau_col, logits, _ = self._tau_and_logits()
+        log_x = self.transform.log_simplex(x_unconstrained)
+        return _bsum(self._log_pdf_from_log_x(log_x, tau, tau_col, logits)) + self.transform.log_abs_det_jacobian(x_unconstrained)
+
+    def _log_prob_grad_unconstrained(self, x_unconstrained):
+        tau, tau_col, logits, _ = self._tau_and_logits()
+        K = self.n_categories
+        z = x_unconstrained
+        _, log_x, sb_y = self.transform._parts(z)
+        u = logits - tau_col * log_x
+        w = torch.softmax(u, dim=-1)
+        a1 = -(tau_col + 1.0) + K * tau_col * w
+        tail = torch.flip(torch.cumsum(torch.flip(a1, dims=[-1]), dim=-1), dims=[-1])[..., 1:]
+        grad = a1[..., :-1] * (1.0 - sb_y) - sb_y * tail
+        return grad + self.transform.grad_log_abs_det_jacobian(z)
+
+    def rsample_vjp(self, grad_y, y):
+        """Vector-Jacobian product of the Gumbel-Softmax sample ``y`` w.r.t. ``logits`` or ``probs``."""
+        _, tau_col, _, param = self._tau_and_logits()
+        y = y.to(dtype=param.dtype, device=param.device)
+        grad_y = grad_y.to(dtype=param.dtype, device=param.device)
+        dot = (y * grad_y).sum(dim=-1, keepdim=True)
+        grad_logits = y * (grad_y - dot) / tau_col
+        if self.logits is not None:
+            return {self.resolve_name("logits", self.logits): grad_logits}
+        return {self.resolve_name("probs", self.probs): grad_logits / param.clamp(min=torch.finfo(param.dtype).tiny)}
+
+    def sample(self, n_samples=1, _reparametrization_trick_grad=False):
+        if _reparametrization_trick_grad:
+            raise NotImplementedError(
+                "RelaxedOneHotCategorical uses vector reparameterisation via rsample_vjp."
+            )
+        _, tau_col, logits, _ = self._tau_and_logits()
+        shape = _sample_shape(n_samples, self.batch_shape, self.event_shape)
+        logits_e = logits.expand(shape)
+        eps = torch.finfo(logits.dtype).eps
+        u = torch.rand(shape, dtype=logits.dtype, device=logits.device).clamp(min=eps, max=1.0 - eps)
+        gumbel = -torch.log(-torch.log(u))
+        y = torch.softmax((logits_e + gumbel) / tau_col, dim=-1)
+        # Keep samples strictly inside the open simplex for stable log-density / stick-breaking.
+        floor = 1e-12 if logits.dtype == torch.float64 else 1e-6
+        y = y.clamp(min=floor)
+        return y / y.sum(dim=-1, keepdim=True)

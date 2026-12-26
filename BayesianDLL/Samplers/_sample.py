@@ -15,6 +15,7 @@ from ._NUTS import NUTS
 from ._Metropolis import Metropolis, FiniteGibbs, has_finite_support
 from ._Slice import Slice
 from ._EllipticalSlice import EllipticalSlice
+from ._SGMCMC import SGLD, SGHMC
 from ._result import SamplingResult, PredictiveResult, SampleStats
 from .._active_model._active_model import get_active_model
 from ..Evaluation import gelman_rubin
@@ -29,7 +30,10 @@ _SAMPLER_CLASSES = {
     "gibbs": FiniteGibbs,
     "slice": Slice,
     "elliptical_slice": EllipticalSlice,
+    "sgld": SGLD,
+    "sghmc": SGHMC,
 }
+_SGMCMC_SAMPLERS = frozenset({"sgld", "sghmc"})
 _VALID_SAMPLERS = frozenset({"auto", *_SAMPLER_CLASSES})
 # Constructor arguments supplied by the library itself, not by sampler_params.
 _INTERNAL_ARGUMENTS = {
@@ -220,6 +224,18 @@ def _select_sampler(log_target, state_space, gradient=None, sampler="auto", samp
         if not is_continuous:
             raise RuntimeError("A distribution is incompatable with the chosen sampler. The elliptical slice sampler can only be used with continuous distributions.")
         instance = EllipticalSlice(log_target, **_filter_sampler_params(EllipticalSlice, sampler_params))
+    elif sampler == "sgld":
+        if not is_continuous:
+            raise RuntimeError("A distribution is incompatable with the chosen sampler. SGLD can only be used with continuous distributions.")
+        if gradient is None:
+            raise RuntimeError("SGLD sampler requires a gradient function.")
+        instance = SGLD(gradient, **_filter_sampler_params(SGLD, sampler_params))
+    elif sampler == "sghmc":
+        if not is_continuous:
+            raise RuntimeError("A distribution is incompatable with the chosen sampler. SGHMC can only be used with continuous distributions.")
+        if gradient is None:
+            raise RuntimeError("SGHMC sampler requires a gradient function.")
+        instance = SGHMC(gradient, **_filter_sampler_params(SGHMC, sampler_params))
     elif sampler == "gibbs":
         if not (is_discrete and has_finite_support(state_space)):
             raise RuntimeError("The finite Gibbs sampler can only be used with discrete distributions with a finite support.")
@@ -242,6 +258,10 @@ def _sampler_name(sampler):
         return "slice"
     if isinstance(sampler, EllipticalSlice):
         return "elliptical_slice"
+    if isinstance(sampler, SGLD):
+        return "sgld"
+    if isinstance(sampler, SGHMC):
+        return "sghmc"
     return type(sampler).__name__
 
 
@@ -261,6 +281,10 @@ def _block_sampler_type(model, param_names, sampler_type, state_space, is_contin
             return "slice"
         if "elliptical_slice" in requested:
             return "elliptical_slice"
+        if "sgld" in requested:
+            return "sgld"
+        if "sghmc" in requested:
+            return "sghmc"
         if "gibbs" in requested:
             raise ValueError(f"The finite Gibbs sampler can only be used with discrete parameters: {param_names}")
         return "nuts"
@@ -268,6 +292,10 @@ def _block_sampler_type(model, param_names, sampler_type, state_space, is_contin
         raise ValueError(f"The slice sampler can only be used with continuous parameters: {param_names}")
     if "elliptical_slice" in requested:
         raise ValueError(f"The elliptical slice sampler can only be used with continuous Gaussian parameters: {param_names}")
+    if "sgld" in requested:
+        raise ValueError(f"The SGLD sampler can only be used with continuous parameters: {param_names}")
+    if "sghmc" in requested:
+        raise ValueError(f"The SGHMC sampler can only be used with continuous parameters: {param_names}")
     if "nuts" in requested:
         raise ValueError(f"The NUTS sampler can only be used with continuous parameters: {param_names}")
     if "metropolis" in requested or not has_finite_support(state_space):
@@ -310,6 +338,8 @@ def _default_block_specs(model):
     nuts_names = []
     slice_names = []
     ess_names = []
+    sgld_names = []
+    sghmc_names = []
     continuous_metropolis_names = []
     gibbs_names = []
     discrete_metropolis_names = []
@@ -325,6 +355,10 @@ def _default_block_specs(model):
                 slice_names.append(name)
             elif requested == "elliptical_slice":
                 ess_names.append(name)
+            elif requested == "sgld":
+                sgld_names.append(name)
+            elif requested == "sghmc":
+                sghmc_names.append(name)
             elif requested == "metropolis":
                 continuous_metropolis_names.append(name)
             else:
@@ -333,6 +367,10 @@ def _default_block_specs(model):
             raise ValueError(f"The slice sampler can only be used with continuous parameters, but '{name}' is discrete.")
         elif requested == "elliptical_slice":
             raise ValueError(f"The elliptical slice sampler can only be used with continuous Gaussian parameters, but '{name}' is discrete.")
+        elif requested == "sgld":
+            raise ValueError(f"The SGLD sampler can only be used with continuous parameters, but '{name}' is discrete.")
+        elif requested == "sghmc":
+            raise ValueError(f"The SGHMC sampler can only be used with continuous parameters, but '{name}' is discrete.")
         elif requested == "nuts":
             raise ValueError(f"The NUTS sampler can only be used with continuous parameters, but '{name}' is discrete.")
         elif requested in ("auto", "gibbs") and has_finite_support(space):
@@ -345,6 +383,8 @@ def _default_block_specs(model):
         (nuts_names, "nuts"),
         (slice_names, "slice"),
         *[(group, "elliptical_slice") for group in _partition_ess_blocks(model, ess_names)],
+        (sgld_names, "sgld"),
+        (sghmc_names, "sghmc"),
         (continuous_metropolis_names, "metropolis"),
         (gibbs_names, "gibbs"),
         (discrete_metropolis_names, "metropolis"),
@@ -393,10 +433,11 @@ class SamplingBlock:
         Sampler settings; they override the parameters' own ``sampler_params``.
     """
 
-    def __init__(self, model, param_names, sampler_type="auto", sampler_params=None):
+    def __init__(self, model, param_names, sampler_type="auto", sampler_params=None, subsampler=None):
         self.model = model
         self.param_names = _resolve_block_param_names(model, param_names)
         self.sampler_params = sampler_params or {}
+        self._subsampler = subsampler
 
         # Check parameter existence
         for name in self.param_names:
@@ -503,13 +544,21 @@ class SamplingBlock:
 
             gradient = None
             if self.is_continuous:
+                def _eval_grad():
+                    if self._subsampler is not None and self.sampler_type in _SGMCMC_SAMPLERS:
+                        from ..Variational._ELBO import scaled_log_joint_grad
+                        with self._subsampler.minibatch() as scales:
+                            return scaled_log_joint_grad(self.model, self.param_names, scales)
+                    return self.model.joint_grad_log_prob(self.param_names, nodes=self._grad_nodes)
+
                 def gradient(theta_flat):
                     self.unpack_and_set(theta_flat)
                     if not self._evaluated:
-                        grads_dict = self.model.joint_grad_log_prob(self.param_names, nodes=self._grad_nodes)
+                        grads_dict = _eval_grad()
+                        self._evaluated = True
                     else:
                         try:
-                            grads_dict = self.model.joint_grad_log_prob(self.param_names, nodes=self._grad_nodes)
+                            grads_dict = _eval_grad()
                         except numerical_errors:
                             return torch.full_like(theta_flat, float("nan"))
                     grads = [grads_dict[name].reshape(-1) for name in self.param_names]
@@ -563,7 +612,7 @@ class SamplingBlock:
         return step_size, acc_prob, diverging
 
 
-def _build_blocks(model, blocks_spec=None, sampler_params=None, sampler="auto"):
+def _build_blocks(model, blocks_spec=None, sampler_params=None, sampler="auto", subsampler=None):
     sampler = _normalize_sampler_name(sampler)
     if blocks_spec is not None:
         built_blocks = []
@@ -571,10 +620,12 @@ def _build_blocks(model, blocks_spec=None, sampler_params=None, sampler="auto"):
         for b in blocks_spec:
             if isinstance(b, SamplingBlock):
                 block = b
+                if subsampler is not None and block._subsampler is None:
+                    block._subsampler = subsampler
             elif isinstance(b, (list, tuple)):
-                block = SamplingBlock(model, list(b), sampler_type=sampler, sampler_params=sampler_params)
+                block = SamplingBlock(model, list(b), sampler_type=sampler, sampler_params=sampler_params, subsampler=subsampler)
             elif isinstance(b, str) or hasattr(b, "name"):
-                block = SamplingBlock(model, [b], sampler_type=sampler, sampler_params=sampler_params)
+                block = SamplingBlock(model, [b], sampler_type=sampler, sampler_params=sampler_params, subsampler=subsampler)
             else:
                 raise TypeError(f"Invalid block specification: {b}")
 
@@ -592,7 +643,7 @@ def _build_blocks(model, blocks_spec=None, sampler_params=None, sampler="auto"):
 
     if sampler == "auto":
         return [
-            SamplingBlock(model, names, sampler_type=kind, sampler_params=sampler_params)
+            SamplingBlock(model, names, sampler_type=kind, sampler_params=sampler_params, subsampler=subsampler)
             for names, kind in _default_block_specs(model)
         ]
 
@@ -608,7 +659,7 @@ def _build_blocks(model, blocks_spec=None, sampler_params=None, sampler="auto"):
             SamplingBlock(model, group, sampler_type="elliptical_slice", sampler_params=sampler_params)
             for group in _partition_ess_blocks(model, all_names)
         ]
-    return [SamplingBlock(model, list(model.params.keys()), sampler_type=sampler, sampler_params=sampler_params)]
+    return [SamplingBlock(model, list(model.params.keys()), sampler_type=sampler, sampler_params=sampler_params, subsampler=subsampler)]
 
 
 def _chain_seeds(seed, n_chains):
@@ -617,7 +668,7 @@ def _chain_seeds(seed, n_chains):
     return [int(sequence.generate_state(1, dtype=np.uint64)[0] % (2 ** 63)) for sequence in sequences]
 
 
-def sample(n_samples, warmup_length, n_chains=4, model=None, progress_bar=True, init_scale=1, blocks=None, check_convergence=True, seed=None, log_likelihood=True, chain_method=None, device=None, trace_device="cpu", sampler="auto", **sampler_params):
+def sample(n_samples, warmup_length, n_chains=4, model=None, progress_bar=True, init_scale=1, blocks=None, check_convergence=True, seed=None, log_likelihood=True, chain_method=None, device=None, trace_device="cpu", sampler="auto", batch_size=None, subsample_plate=None, **sampler_params):
     """Draw posterior samples from ``n_chains`` MCMC chains.
 
     The random parameters are updated in Gibbs blocks (by default one NUTS
@@ -669,13 +720,21 @@ def sample(n_samples, warmup_length, n_chains=4, model=None, progress_bar=True, 
         Device to execute sampling on (e.g. ``"cpu"`` or ``"cuda"``).
     trace_device : str or torch.device or None, default "cpu"
         Device to store traces and sample statistics on.
-    sampler : {"auto", "nuts", "metropolis", "slice", "elliptical_slice", "gibbs"}, default "auto"
+    sampler : {"auto", "nuts", "metropolis", "slice", "elliptical_slice", "sgld", "sghmc", "gibbs"}, default "auto"
         Default sampler when ``blocks`` is not specified (or for blocks without
         an explicit :class:`SamplingBlock`). ``"auto"`` uses each parameter's
         ``sampler`` setting (NUTS for continuous, finite Gibbs for finite
-        discrete).
+        discrete). ``"sgld"`` and ``"sghmc"`` run stochastic-gradient MCMC
+        (optionally on minibatches via ``batch_size``).
+    batch_size : int, optional
+        Minibatch size for stochastic-gradient MCMC (``sampler="sgld"`` or
+        ``"sghmc"``). Slices observations inside a ``Data``-sized plate and
+        scales the minibatch likelihood gradient by ``N / batch_size``.
+    subsample_plate : str, optional
+        Name of the plate to subsample when ``batch_size`` is given and
+        multiple ``Data``-sized plates exist.
     **sampler_params
-        Sampler settings passed to all blocks (e.g. ``delta=0.8``, ``max_depth=10``, or ``metric`` for NUTS).
+        Sampler settings passed to all blocks (e.g. ``delta=0.8``, ``max_depth=10``, or ``metric`` for NUTS; ``step_size``, ``friction``, ``num_leapfrog``, ``decay_rate``, ``clip_norm`` for SGLD/SGHMC).
 
     Returns
     -------
@@ -766,6 +825,24 @@ def sample(n_samples, warmup_length, n_chains=4, model=None, progress_bar=True, 
             if err is not None:
                 raise ValueError(err)
 
+    if batch_size is not None:
+        if blocks is None:
+            if sampler == "auto":
+                block_kinds = {kind for _, kind in _default_block_specs(model)}
+            else:
+                block_kinds = {sampler}
+        else:
+            block_kinds = {
+                b.sampler_type if isinstance(b, SamplingBlock) else sampler
+                for b in blocks
+            }
+        if not block_kinds or not block_kinds.issubset(_SGMCMC_SAMPLERS):
+            raise ValueError(
+                "batch_size is only supported with stochastic-gradient samplers ('sgld' and 'sghmc')."
+            )
+        from ..Variational._minibatch import Subsampler
+        Subsampler(model, batch_size, subsample_plate)
+
     if log_likelihood:
         log_likelihood_plan, log_likelihood_unavailable = pointwise_log_likelihood_plan(model)
     else:
@@ -786,6 +863,7 @@ def sample(n_samples, warmup_length, n_chains=4, model=None, progress_bar=True, 
          sample_stats, max_depths) = sample_vectorized(
             n_samples, warmup_length, n_chains, model, progress_bar, init_scale, blocks, seed,
             log_likelihood_plan, sampler_params, trace_device=trace_device,
+            batch_size=batch_size, subsample_plate=subsample_plate,
         )
         return _finish_sampling(model, n_samples, n_chains, check_convergence, trace, det_trace, enumerated_probs,
                                 log_lik, divergences, acceptance_probabilities, step_sizes, sample_stats, max_depths,
@@ -863,6 +941,8 @@ def sample(n_samples, warmup_length, n_chains=4, model=None, progress_bar=True, 
             chain_seeds,
             [log_likelihood_plan]*n_chains,
             [sampler]*n_chains,
+            [batch_size]*n_chains,
+            [subsample_plate]*n_chains,
         ))
     finally:
         if updater_thread is not None:
@@ -977,7 +1057,7 @@ def _check_hamiltonian_diagnostics(sample_stats, max_depths, n_samples, bfmi_thr
                 warn(f"{100 * saturated:.1f}% of the NUTS iterations for the parameters {block['params']} reached the maximum tree depth ({max_depth}). Consider increasing max_depth or reparametrizing the model.")
 
 
-def _sample_single_chain(chain, n_chains, model, initial_values, init_scale, n_samples, warmup_length, progress_bar, blocks_spec=None, shm_name=None, sampler_params=None, seed=None, log_likelihood_plan=None, sampler="auto"):
+def _sample_single_chain(chain, n_chains, model, initial_values, init_scale, n_samples, warmup_length, progress_bar, blocks_spec=None, shm_name=None, sampler_params=None, seed=None, log_likelihood_plan=None, sampler="auto", batch_size=None, subsample_plate=None):
     torch.set_num_threads(1)
     if seed is not None:
         # Worker processes may be fresh or reused; seeding here makes each chain
@@ -989,7 +1069,12 @@ def _sample_single_chain(chain, n_chains, model, initial_values, init_scale, n_s
             value = value + init_scale * torch.randn_like(value)
         parameter.set_unconstrained_value(value)
 
-    blocks = _build_blocks(model, blocks_spec, sampler_params, sampler=sampler)
+    subsampler = None
+    if batch_size is not None:
+        from ..Variational._minibatch import Subsampler
+        subsampler = Subsampler(model, batch_size, subsample_plate)
+
+    blocks = _build_blocks(model, blocks_spec, sampler_params, sampler=sampler, subsampler=subsampler)
     for block in blocks:
         if hasattr(block.sampler, "set_warmup_length"):
             # Warmup steps are the iterations m <= warmup_length (m starts at 1).

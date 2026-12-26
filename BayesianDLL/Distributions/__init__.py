@@ -3,7 +3,7 @@ from ._distributions import Normal, HalfNormal, LogNormal, MultivariateNormal, U
 from ._distributions import Bernoulli, Binomial, Geometric, DiscreteUniform, Poisson, NegativeBinomial, Categorical, Multinomial
 from ._distributions import Mixture, ZeroInflated, Truncated, TransformedDistribution, Ordered
 from ._extra import OrderedLogistic, Censored, Hurdle, BetaBinomial, DirichletMultinomial
-from ._more import Weibull, LogLogistic, Gumbel, OrderedProbit, MultivariateStudentT, VonMises
+from ._more import Weibull, LogLogistic, Gumbel, OrderedProbit, MultivariateStudentT, VonMises, RelaxedOneHotCategorical
 from . import Transforms
 from ._sum_to_zero import ZeroSumNormal, Horseshoe, RegularizedHorseshoe
 from ._state_space import StateSpace, JointStateSpace, ContinuousSpace, DiscreteSpace, Union, ContinuousRange, ContinuousPositive, ContinuousReal, ContinuousSimplex, DiscreteRange, DiscretePositive, DiscreteNonNegative, ContinuousCorrCholesky, ContinuousPositiveDefinite, ContinuousOrdered, ContinuousSumToZero
@@ -51,6 +51,7 @@ __all__ = [
     "OrderedProbit",
     "MultivariateStudentT",
     "VonMises",
+    "RelaxedOneHotCategorical",
     "ZeroSumNormal",
     "Horseshoe",
     "RegularizedHorseshoe",

@@ -21,6 +21,10 @@ Distributions over vector and matrix random variables.
    :members:
    :show-inheritance:
 
+.. autoclass:: RelaxedOneHotCategorical
+   :members:
+   :show-inheritance:
+
 .. autoclass:: LKJCholesky
    :members:
    :show-inheritance:
