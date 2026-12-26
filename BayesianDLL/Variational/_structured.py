@@ -53,8 +53,10 @@ def _add(table, key, value):
 class StructuredPiece:
     """The ELBO and sampling piece of a structured :class:`Group` (built by :meth:`Guide.validate`)."""
 
+    _supports_local_scales = True
+
     def __init__(self, group, guide, model):
-        from ._guide import _bounds_are_constant, _is_real
+        from ._guide import _bounds_are_constant, _is_real, _live_guide_shape, _live_latent_shape
 
         self.group, self.guide, self.model = group, guide, model
         if not guide._compiled:
@@ -88,7 +90,8 @@ class StructuredPiece:
                 continue
             latent = model.params[name]
             if _is_real(distribution) and latent.state_space.is_continuous():
-                expected, self.modes[name] = latent.unconstrained_value.shape, "unconstrained"
+                self.modes[name] = "unconstrained"
+                expected = _live_latent_shape(latent, "unconstrained")
             else:
                 if type(distribution.state_space) is not type(latent.state_space):
                     raise ValueError(
@@ -97,10 +100,12 @@ class StructuredPiece:
                     )
                 if not _bounds_are_constant(latent.distribution.transform):
                     raise NotImplementedError(f"The support of '{name}' depends on other latents; use a guide on the real line for it.")
-                expected, self.modes[name] = latent.constrained_value.shape, "constrained"
-            if tuple(parameter.constrained_value.shape) != tuple(expected):
+                self.modes[name] = "constrained"
+                expected = _live_latent_shape(latent, "constrained")
+            actual = _live_guide_shape(parameter, model, self.modes[name])
+            if tuple(actual) != tuple(expected):
                 raise ValueError(
-                    f"The guide value of '{name}' has shape {tuple(parameter.constrained_value.shape)}, expected {tuple(expected)}."
+                    f"The guide value of '{name}' has shape {tuple(actual)}, expected {tuple(expected)}."
                 )
         self.targets = {}
         for name in self.deterministic:
@@ -159,10 +164,17 @@ class StructuredPiece:
         self._scores = []
         self._pending = {}
 
-    def _value_shape(self, name):
-        return self.guide.params[name].constrained_value.shape
+    def _scale_of(self, name, scales):
+        if not scales:
+            return 1.0
+        target = self.sources.get(name, name)
+        return float(scales.get(target, 1.0))
 
-    def to_model(self, i, jacobian=True):
+    def _value_shape(self, name):
+        from ._guide import _live_guide_shape
+        return _live_guide_shape(self.guide.params[name], self.model, self.modes[name])
+
+    def to_model(self, i, jacobian=True, scales=None):
         """Ancestral draw ``i`` of the group, its unconstrained model values and log-Jacobian.
 
         The guide values stay set until :meth:`release`; ``log q`` is evaluated here.
@@ -183,28 +195,31 @@ class StructuredPiece:
         self._u, self._dz = u, dz
         log_q = 0.0
         for name in self.random:
-            log_q = log_q + guide.params[name].distribution.log_pdf(u[name]).sum()
+            scale = self._scale_of(name, scales)
+            log_q = log_q + scale * guide.params[name].distribution.log_pdf(u[name]).sum()
         self._log_q = log_q
 
         eta, log_jacobian = {}, 0.0
         self._chain = {}
         for name in self.random:
             mode = self.modes[name]
+            scale = self._scale_of(name, scales)
             if mode == "unconstrained":
                 eta[name] = u[name]
             elif mode == "constrained":
                 transform = model.params[name].distribution.transform
                 eta[name] = transform.forward(u[name])
                 if jacobian:
-                    log_jacobian = log_jacobian - transform.log_abs_det_jacobian(eta[name])
+                    log_jacobian = log_jacobian - scale * transform.log_abs_det_jacobian(eta[name])
         for target, source in self.targets.items():
+            scale = self._scale_of(source, scales)
             deterministic = guide.deterministic_params[target]
             transform = model.params[target].distribution.transform
             eta[target] = transform.forward(deterministic.constrained_value)
             if not jacobian:
                 continue
             derivative = _derivative_of_source(deterministic, source, u[source])
-            log_jacobian = log_jacobian + torch.log(derivative.abs()).sum() - transform.log_abs_det_jacobian(eta[target])
+            log_jacobian = log_jacobian + scale * (torch.log(derivative.abs()).sum() - transform.log_abs_det_jacobian(eta[target]))
             if self._use_rsample:
                 x = u[source]
                 step = torch.finfo(x.dtype).eps ** (1 / 3) * (1 + x.abs())
@@ -221,16 +236,17 @@ class StructuredPiece:
             _restore_guide_values(self.guide, self._saved)
         self._saved = {}
 
-    def log_q(self, i):
+    def log_q(self, i, scales=None):
         return self._log_q
 
     # --- gradients --------------------------------------------------------------
-    def _explicit(self, model_grads):
+    def _explicit(self, model_grads, scales=None):
         """``dS_explicit / du_k``: the model gradient (with the Jacobian) in the guide variable of every node."""
         model, explicit = self.model, {}
         for name in self.random:
             mode = self.modes[name]
             target = self.sources.get(name, name)
+            scale = self._scale_of(name, scales)
             if mode == "unconstrained":
                 explicit[name] = model_grads[name]
                 continue
@@ -241,16 +257,16 @@ class StructuredPiece:
                 raise NotImplementedError(
                     f"Reparameterised gradients of a constrained-space guide for '{target}' need an elementwise transform."
                 )
-            outer = model_grads[target] - transform.grad_log_abs_det_jacobian(eta_value)
+            outer = model_grads[target] - scale * transform.grad_log_abs_det_jacobian(eta_value)
             if mode == "constrained":
                 explicit[name] = outer / jacobian
             else:
                 derivative = _derivative_of_source(self.guide.deterministic_params[target], name, self._u[name])
-                explicit[name] = outer * derivative / jacobian + self._chain[name]
+                explicit[name] = outer * derivative / jacobian + scale * self._chain[name]
             explicit[name] = explicit[name].reshape(self._u[name].shape)
         return explicit
 
-    def _reverse(self, explicit=None):
+    def _reverse(self, explicit=None, scales=None):
         """Reverse pass over the group's graph.
 
         With ``explicit`` (reparameterised): the gradient of the ELBO sample
@@ -262,7 +278,8 @@ class StructuredPiece:
         cotangents, grads = {}, {}
         if reparam:
             for name in self.random:
-                cotangents[name] = explicit[name] - guide.params[name].distribution.log_pdf_grad(self._u[name])
+                scale = self._scale_of(name, scales)
+                cotangents[name] = explicit[name] - scale * guide.params[name].distribution.log_pdf_grad(self._u[name])
 
         def shape_of(name):
             node = guide.params[name] if name in guide.params else guide.deterministic_params[name]
@@ -272,18 +289,19 @@ class StructuredPiece:
             if name in guide.params:
                 distribution = guide.params[name].distribution
                 value = self._u[name]
+                scale = self._scale_of(name, scales)
                 param_grads = distribution.log_pdf_param_grads(value)
                 bar = cotangents.get(name)
                 dz = self._dz.get(name, {}) if reparam else {}
                 for vp_name, vp in distribution.variational_parameters.items():
-                    grad = sign * param_grads[vp_name] if vp_name in param_grads else torch.zeros_like(value)
+                    grad = sign * scale * param_grads[vp_name] if vp_name in param_grads else torch.zeros_like(value)
                     if reparam and vp_name in dz:
                         grad = grad + bar * dz[vp_name]
                     _add(grads, f"{name}_{vp_name}", _sum_to_shape(grad, vp.value.shape))
                 for parent in distribution.parameters:
                     if parent not in nodes:
                         continue
-                    grad = sign * param_grads[parent] if parent in param_grads else torch.zeros_like(value)
+                    grad = sign * scale * param_grads[parent] if parent in param_grads else torch.zeros_like(value)
                     if reparam and parent in dz:
                         grad = grad + bar * dz[parent]
                     _add(cotangents, parent, _sum_to_shape(grad, shape_of(parent)))
@@ -317,15 +335,15 @@ class StructuredPiece:
                         _add(grads, f"{name}_{vp_name}", grad)
         return grads
 
-    def in_model(self, i, model_grads):
+    def in_model(self, i, model_grads, scales=None):
         """The gradient of draw ``i`` (computed while the guide and the model are set to it)."""
         if self._use_rsample:
-            self._pending = self._reverse(self._explicit(model_grads))
+            self._pending = self._reverse(self._explicit(model_grads, scales=scales), scales=scales)
         else:
             self._pending = None
-            self._score = self._reverse()
+            self._score = self._reverse(scales=scales)
 
-    def accumulate(self, i, model_grads, grads):
+    def accumulate(self, i, model_grads, grads, scales=None):
         if self._pending is None:
             self._scores.append((i, self._score))
             return

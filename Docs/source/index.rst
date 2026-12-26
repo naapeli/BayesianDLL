@@ -19,7 +19,7 @@ Top-level building blocks (``Model``, ``RandomParameter``, ``ObservedParameter``
 - **Deterministic:** Differentiable deterministic nodes and parameter operator
   overloads for building model graphs.
 - **Samplers:** MCMC samplers (NUTS, Metropolis, slice, elliptical slice,
-  finite Gibbs), Sequential Monte Carlo, and predictive sampling.
+  SGLD, SGHMC, finite Gibbs), Sequential Monte Carlo, and predictive sampling.
 - **Variational:** MAP estimation, Laplace approximation, black-box
   variational inference, and Expectation-Maximisation (EM).
 - **GP:** Exact, latent, sparse, warped, derivative, and structured Gaussian

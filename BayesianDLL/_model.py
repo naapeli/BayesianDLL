@@ -695,7 +695,7 @@ class Model:
                 result[name] = result[name] + grad
         return result
 
-    def _reverse_pass(self, param_names, nodes=None, active_terms=None, term_weights=None, seeds=None):
+    def _reverse_pass(self, param_names, nodes=None, active_terms=None, term_weights=None, seeds=None, constrained_names=None):
         """Hand-written reverse pass over the model graph.
 
         ``active_terms`` (a container or a predicate on term names) selects the
@@ -789,9 +789,18 @@ class Model:
                 if getattr(param.distribution, "parameters", None):
                     add_param_grads(param.distribution, param.constrained_value, term_weights.get(node_name))
 
+        constrained_set = set(constrained_names) if constrained_names else set()
         result = {}
         for name in param_names:
             param = self.params[name]
+            if name in constrained_set:
+                if is_active(name):
+                    prior_grad = param.distribution.log_pdf_grad(param.constrained_value)
+                    prior_grad = weight_gradient(prior_grad, term_weights.get(name))
+                else:
+                    prior_grad = torch.zeros_like(param.constrained_value)
+                result[name] = prior_grad + cotangents[name] if name in cotangents else prior_grad
+                continue
             if is_active(name):
                 prior_grad = param.distribution._log_prob_grad_unconstrained(param.unconstrained_value)
                 prior_grad = weight_gradient(prior_grad, term_weights.get(name))

@@ -21,6 +21,14 @@ MCMC transition kernels and block definitions for Gibbs-style updates.
    :members:
    :show-inheritance:
 
+.. autoclass:: SGLD
+   :members:
+   :show-inheritance:
+
+.. autoclass:: SGHMC
+   :members:
+   :show-inheritance:
+
 .. autoclass:: FiniteGibbs
    :members:
    :show-inheritance:

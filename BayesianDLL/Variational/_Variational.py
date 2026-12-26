@@ -99,8 +99,24 @@ def bbvi(model: Model, guide, n_samples=1, epochs=100, lr=1e-2, betas=(0.9, 0.99
 
     subsampler = None
     if batch_size is not None:
+        from ._groups import Group
+        from ._guide import Guide
         from ._minibatch import Subsampler
-        subsampler = Subsampler(model, batch_size, subsample_plate)
+
+        pieces = guide.validate(model)
+        if isinstance(guide, Guide):
+            subsampler = Subsampler(model, batch_size, subsample_plate, allow_local_latents=True, guide=guide)
+            if subsampler.local_latents:
+                local_names = {p.name for p in subsampler.local_latents}
+                for piece in pieces:
+                    if isinstance(piece, Group) and (set(piece.names) & local_names):
+                        bad = sorted(set(piece.names) & local_names)
+                        raise ValueError(
+                            f"The latent '{bad[0]}' is inside the plate '{subsampler.plate_name}'; "
+                            "local latents cannot be subsampled unless covered by an amortized hand-written guide."
+                        )
+        else:
+            subsampler = Subsampler(model, batch_size, subsample_plate)
 
     for epoch in range(1, epochs + 1):
         current_lr *= lrd

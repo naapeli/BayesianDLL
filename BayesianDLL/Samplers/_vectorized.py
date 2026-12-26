@@ -10,6 +10,7 @@ from ._vectorized_samplers import VectorizedFiniteGibbs, VectorizedMetropolis, V
 from ._NUTS import NUTS
 from ._Metropolis import Metropolis, FiniteGibbs
 from ._Slice import Slice
+from ._SGMCMC import SGLD, SGHMC, VectorizedSGLD, VectorizedSGHMC
 from ._result import SampleStats
 
 
@@ -28,12 +29,13 @@ class VectorizedBlock:
     block's target is its Markov blanket, as for :class:`SamplingBlock`.
     """
 
-    def __init__(self, model, param_names, sampler_type="auto", sampler_params=None):
+    def __init__(self, model, param_names, sampler_type="auto", sampler_params=None, subsampler=None):
         from ._sample import _block_sampler_type, _block_state_space, _check_block_parameters
         self.model = model
         self.param_names = [param_names] if isinstance(param_names, str) else list(param_names)
         self.is_continuous = _check_block_parameters(model, self.param_names)
         self.n_chains = model.n_chains
+        self._subsampler = subsampler
         state_space, self.slices, self.total_dim = _block_state_space(model, self.param_names)
         self.state_space = state_space
         merged = {}
@@ -56,6 +58,14 @@ class VectorizedBlock:
             if not self.is_continuous:
                 raise RuntimeError("The slice sampler can only be used with continuous distributions.")
             self.sampler = VectorizedSlice(self.log_target, state_space, self.n_chains, **_filtered(Slice, merged))
+        elif kind == "sgld":
+            if not self.is_continuous:
+                raise RuntimeError("The SGLD sampler can only be used with continuous distributions.")
+            self.sampler = VectorizedSGLD(self.gradient, self.n_chains, **_filtered(SGLD, merged))
+        elif kind == "sghmc":
+            if not self.is_continuous:
+                raise RuntimeError("The SGHMC sampler can only be used with continuous distributions.")
+            self.sampler = VectorizedSGHMC(self.gradient, self.n_chains, **_filtered(SGHMC, merged))
         elif kind == "gibbs":
             self.sampler = VectorizedFiniteGibbs(self.log_target, state_space, self.n_chains, **_filtered(FiniteGibbs, merged))
         else:
@@ -120,7 +130,12 @@ class VectorizedBlock:
         model = self.model
 
         def evaluate():
-            grads = model.joint_grad_log_prob(self.param_names, nodes=self._grad_nodes)
+            if self._subsampler is not None and self.sampler_type in ("sgld", "sghmc"):
+                from ..Variational._ELBO import scaled_log_joint_grad
+                with self._subsampler.minibatch() as scales:
+                    grads = scaled_log_joint_grad(model, self.param_names, scales)
+            else:
+                grads = model.joint_grad_log_prob(self.param_names, nodes=self._grad_nodes)
             leading = grads[self.param_names[0]].shape[0] if model.n_chains is not None else None
             if leading is None:
                 return torch.cat([grads[name].reshape(-1) for name in self.param_names])
@@ -148,18 +163,18 @@ class VectorizedBlock:
         return step_size, accept, diverging
 
 
-def _build_vectorized_blocks(model, blocks_spec, sampler_params):
+def _build_vectorized_blocks(model, blocks_spec, sampler_params, subsampler=None):
     from ._sample import SamplingBlock, _default_block_specs
     if blocks_spec is None:
-        return [VectorizedBlock(model, names, kind, sampler_params) for names, kind in _default_block_specs(model)]
+        return [VectorizedBlock(model, names, kind, sampler_params, subsampler=subsampler) for names, kind in _default_block_specs(model)]
     built, covered = [], set()
     for spec in blocks_spec:
         if isinstance(spec, SamplingBlock):
-            block = VectorizedBlock(model, spec.param_names, spec.sampler_type, {**(sampler_params or {}), **spec.sampler_params})
+            block = VectorizedBlock(model, spec.param_names, spec.sampler_type, {**(sampler_params or {}), **spec.sampler_params}, subsampler=subsampler)
         elif isinstance(spec, (list, tuple)):
-            block = VectorizedBlock(model, list(spec), sampler_params=sampler_params)
+            block = VectorizedBlock(model, list(spec), sampler_params=sampler_params, subsampler=subsampler)
         elif isinstance(spec, str):
-            block = VectorizedBlock(model, [spec], sampler_params=sampler_params)
+            block = VectorizedBlock(model, [spec], sampler_params=sampler_params, subsampler=subsampler)
         else:
             raise TypeError(f"Invalid block specification: {spec}")
         for name in block.param_names:
@@ -191,7 +206,7 @@ def _chain_value(value, n_chains):
 
 
 def sample_vectorized(n_samples, warmup_length, n_chains, model, progress_bar, init_scale, blocks, seed,
-                      log_likelihood_plan, sampler_params, trace_device="cpu"):
+                      log_likelihood_plan, sampler_params, trace_device="cpu", batch_size=None, subsample_plate=None):
     """Run ``n_chains`` chains of the batched model in lock step.
 
     Returns the pieces :func:`~BayesianDLL.sample` assembles into a
@@ -203,6 +218,11 @@ def sample_vectorized(n_samples, warmup_length, n_chains, model, progress_bar, i
     per chain (the latter two with one entry per block).
     """
     from ..Evaluation._pointwise import pointwise_log_likelihood
+
+    subsampler = None
+    if batch_size is not None:
+        from ..Variational._minibatch import Subsampler
+        subsampler = Subsampler(model, batch_size, subsample_plate)
 
     device = model.device
     with _rng_context(seed, device):
@@ -216,7 +236,7 @@ def sample_vectorized(n_samples, warmup_length, n_chains, model, progress_bar, i
             initial[name] = value
 
         with model.batched(n_chains, values=initial):
-            blocks = _build_vectorized_blocks(model, blocks, sampler_params)
+            blocks = _build_vectorized_blocks(model, blocks, sampler_params, subsampler=subsampler)
             for block in blocks:
                 if hasattr(block.sampler, "set_warmup_length"):
                     block.sampler.set_warmup_length(warmup_length)

@@ -111,9 +111,15 @@ class RandomParameter(_OperatorMixin):
                     event_shape = coord_shape[len(plate_shape):]
                     full_shape = coord_shape
         else:
-            event_shape = dist_event_shape
-            if event_shape == ():
-                event_shape = (1,)  # minimum 1D for scalar distributions
+            if getattr(model, "_is_guide", False) and name in model.model.params:
+                model_latent = model.model.params[name]
+                event_shape = tuple(model_latent.event_shape)
+                if not plate_shape and model_latent.plates:
+                    plate_shape = tuple(p.size for p in model_latent.plates)
+            else:
+                event_shape = dist_event_shape
+                if event_shape == ():
+                    event_shape = (1,)  # minimum 1D for scalar distributions
             full_shape = plate_shape + event_shape
 
         if initial_value is None:

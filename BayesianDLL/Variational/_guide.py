@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 
+import networkx as nx
 import torch
 
 from .._model import _GUIDE_CONDITION_MESSAGE, Model
@@ -91,6 +92,27 @@ def _bounds_are_constant(transform):
     return True
 
 
+def _live_latent_shape(latent, mode):
+    """Current shape of a model latent (respecting live Data-sized plates)."""
+    if latent.plates:
+        constrained = tuple(p.size for p in latent.plates) + tuple(latent.event_shape)
+        if mode == "unconstrained":
+            return tuple(latent.distribution.transform.unconstrained_shape(constrained))
+        return constrained
+    return tuple(latent.unconstrained_value.shape if mode == "unconstrained" else latent.constrained_value.shape)
+
+
+def _live_guide_shape(parameter, model, mode):
+    """Current draw shape of a hand-written guide parameter (follows live Data-sized plates)."""
+    if mode != "auxiliary" and parameter.name in model.params:
+        latent = model.params[parameter.name]
+        if latent.plates:
+            return _live_latent_shape(latent, mode)
+    if parameter.plates:
+        return tuple(p.size for p in parameter.plates) + tuple(parameter.event_shape)
+    return tuple(parameter.constrained_value.shape)
+
+
 class _Plan:
     """How each hand-written guide entry maps onto the model (built and checked by :meth:`Guide.validate`).
 
@@ -107,19 +129,25 @@ class _Plan:
                 f"The guide contains the enumerated latent(s) {list(guide.enumerated_params)}; "
                 "a guide cannot sum out latents."
             )
-        guide_nodes = set(guide.params) | set(guide.deterministic_params) | set(guide.observed_params)
+        random_or_obs = set(guide.params) | set(guide.observed_params)
         enumerated = model.enumerated_params
 
         self.modes = {}
+        encoder_set = set()
         for name, parameter in guide.params.items():
             if name in exclude:
                 continue
             distribution = parameter.distribution
-            if set(distribution.parameters) & guide_nodes:
+            ancestors = nx.ancestors(guide.graph, name)
+            if ancestors & random_or_obs:
                 raise NotImplementedError(
                     f"The guide distribution of '{name}' depends on other guide nodes. Only mean-field guides "
-                    "(distributions whose arguments are VariationalParameters, constants or Data) are supported."
+                    "(distributions whose arguments are VariationalParameters, constants, Data, or amortized "
+                    "deterministic functions of Data and VariationalParameters) are supported outside `with Group([...]):`."
                 )
+            for anc in ancestors:
+                if anc in guide.deterministic_params and anc not in exclude:
+                    encoder_set.add(anc)
             if name in enumerated:
                 raise ValueError(f"'{name}' is enumerated (summed out) in the model and must not appear in the guide.")
             if name in model.observed_params:
@@ -132,8 +160,8 @@ class _Plan:
                 continue
             latent = model.params[name]
             if _is_real(distribution) and latent.state_space.is_continuous():
-                expected = latent.unconstrained_value.shape
                 self.modes[name] = "unconstrained"
+                expected = _live_latent_shape(latent, "unconstrained")
             else:
                 if type(distribution.state_space) is not type(latent.state_space):
                     raise ValueError(
@@ -146,11 +174,12 @@ class _Plan:
                     raise NotImplementedError(
                         f"The support of '{name}' depends on other latents; use a guide on the real line for it."
                     )
-                expected = latent.constrained_value.shape
                 self.modes[name] = "constrained"
-            if tuple(parameter.constrained_value.shape) != tuple(expected):
+                expected = _live_latent_shape(latent, "constrained")
+            actual = _live_guide_shape(parameter, model, self.modes[name])
+            if tuple(actual) != tuple(expected):
                 raise ValueError(
-                    f"The guide value of '{name}' has shape {tuple(parameter.constrained_value.shape)}, "
+                    f"The guide value of '{name}' has shape {tuple(actual)}, "
                     f"expected {tuple(expected)}."
                 )
 
@@ -179,6 +208,13 @@ class _Plan:
 
         # Auxiliary latents that feed no model latent do not enter the ELBO.
         self.active = [n for n, mode in self.modes.items() if mode != "auxiliary" or n in self.sources]
+        # Deterministic encoder nodes feeding active entries (Data + VariationalParameters only, no guide latents).
+        active_encoder = set()
+        for name in self.active:
+            for anc in nx.ancestors(guide.graph, name):
+                if anc in encoder_set and anc not in self.targets:
+                    active_encoder.add(anc)
+        self.encoder_nodes = [n for n in guide._topo_order if n in active_encoder]
         self.reparametrized = {
             name: bool(getattr(guide.params[name].distribution, "has_rsample", False))
             and guide.params[name].distribution.state_space.is_continuous()
@@ -231,20 +267,23 @@ class Guide(Model, BaseGuide):
       (``with Group([...]):``) whose hand-written latents may depend on each
       other within the group.
     * **Hand-written entries**: a ``RandomParameter`` named like a model
-      latent whose distribution has :class:`VariationalParameter` arguments.
-      A family on the real line describes the latent's unconstrained value,
-      a family with the latent's support (``LogNormal``, ``Gamma``,
-      ``Beta``, a discrete family, ...) its constrained value. A guide
-      ``DeterministicParameter`` named like a model latent gives that
-      latent's constrained value as an elementwise function of one
-      auxiliary entry, e.g. ``Exp("sigma", log_sigma)``. Entries without a
+      latent whose distribution has :class:`VariationalParameter` arguments,
+      or deterministic encoder graphs built from the model's ``Data`` nodes
+      and ``VariationalParameter`` tensors (amortized variational inference,
+      e.g. VAE encoders). A family on the real line describes the latent's
+      unconstrained value, a family with the latent's support (``LogNormal``,
+      ``Gamma``, ``Beta``, a discrete family, ...) its constrained value. A
+      guide ``DeterministicParameter`` named like a model latent gives that
+      latent's constrained value as an elementwise function of one auxiliary
+      entry, e.g. ``Exp("sigma", log_sigma)``. Entries without a
       reparameterised sampler (discrete or ``Gamma`` entries, mixtures) are
-      fitted with score-function gradients. Entries must not depend on other
-      guide nodes and must not be enumerated.
+      fitted with score-function gradients. Entries outside a structured
+      ``Group`` must not depend on other guide random parameters and must not
+      be enumerated.
     * **The default group**: with ``default_family="mean_field"``,
-      ``"full_rank"`` or ``"low_rank"``, every latent that no group or entry
-      covers is collected into one group of that family (created at the first
-      :meth:`validate`, and on :attr:`groups`). When it covers the whole
+      ``"full_rank"``, ``"low_rank"`` or ``"delta"`` (point-mass MAP), every
+      latent that no group or entry covers is collected into one group of that
+      family (created at the first :meth:`validate`, and on :attr:`groups`). When it covers the whole
       model its VariationalParameters are unprefixed (``{latent}_loc`` /
       ``{latent}_scale``, ``loc`` / ``scale_tril``, or ``loc`` / ``scale`` /
       ``cov_factor``); otherwise they are prefixed with ``default_``. With
@@ -373,7 +412,7 @@ class Guide(Model, BaseGuide):
             )
         if default_family is not None and default_family not in FAMILIES:
             raise ValueError(
-                f"default_family must be None, 'mean_field', 'full_rank' or 'low_rank', got {default_family!r}."
+                f"default_family must be None, 'mean_field', 'full_rank', 'low_rank' or 'delta', got {default_family!r}."
             )
         if rank is not None and default_family != "low_rank":
             raise ValueError(f"rank is only used by default_family='low_rank', not by {default_family!r}.")
@@ -381,6 +420,9 @@ class Guide(Model, BaseGuide):
         if not model._compiled:
             model.compile()
         self.model = model
+        for data_name, data_node in model.data.items():
+            self.data[data_name] = data_node
+            self.graph.add_node(data_name, type="data")
         self.default_family = default_family
         self.init_scale = float(init_scale)
         self.rank = rank
@@ -466,7 +508,7 @@ class Guide(Model, BaseGuide):
             raise ValueError(
                 f"The guide has no distribution for the model latent(s) {uncovered}. Put them in a Group, write "
                 "hand-written entries for them inside `with Guide(model) as guide:`, or pass "
-                "default_family='mean_field', 'full_rank' or 'low_rank' to collect them into one default group."
+                "default_family='mean_field', 'full_rank', 'low_rank' or 'delta' to collect them into one default group."
             )
         if not uncovered:
             self._default_group = None

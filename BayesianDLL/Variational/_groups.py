@@ -43,7 +43,7 @@ from ._moments import GuideMoments, mc_moments, transform_batch
 
 
 _LOG_2PI = math.log(2 * math.pi)
-FAMILIES = ("mean_field", "full_rank", "low_rank")
+FAMILIES = ("mean_field", "full_rank", "low_rank", "delta")
 
 
 def _discrete_message(name, purpose):
@@ -216,7 +216,7 @@ class Group:
         The latent parameters belonging to this group. Every latent belongs to
         exactly one group or hand-written entry; discrete latents need
         marginalization or a hand-written entry instead.
-    family : {None, "mean_field", "full_rank", "low_rank"}, default None
+    family : {None, "mean_field", "full_rank", "low_rank", "delta"}, default None
         ``"mean_field"``: an independent Normal per unconstrained coordinate, with
         VariationalParameters ``{prefix}{latent}_loc`` and ``{prefix}{latent}_scale``.
         ``"full_rank"``: one multivariate Normal ``loc + L eps`` over the group's
@@ -227,6 +227,9 @@ class Group:
         with ``{prefix}loc``, ``{prefix}scale`` and the ``(d, rank)``
         ``{prefix}cov_factor`` ``V`` (``d (rank + 1)`` covariance parameters,
         ``O(d rank^2)`` work per step); see the module docstring for its gradients.
+        ``"delta"``: a point-mass (Dirac delta) guide at unconstrained
+        coordinates ``{prefix}{latent}_loc`` (MAP / point-estimate parameters,
+        e.g. decoder weights of a VAE alongside an amortized encoder).
         ``None``: ``"mean_field"``, or a structured group when used as a context manager.
     init_scale : float, default 0.1
         Initial standard deviation of every unconstrained coordinate (of ``scale``
@@ -304,7 +307,7 @@ class Group:
 
     def _setup(self, model, names, family, init_scale, name, prefixed, rank=None):
         if family not in FAMILIES:
-            raise ValueError(f"family must be 'mean_field', 'full_rank' or 'low_rank', got {family!r}.")
+            raise ValueError(f"family must be 'mean_field', 'full_rank', 'low_rank' or 'delta', got {family!r}.")
         if rank is not None and family != "low_rank":
             raise ValueError(f"rank is only used by family='low_rank', not by family={family!r}.")
         self.family = family
@@ -325,6 +328,10 @@ class Group:
                 self.scales[latent] = VariationalParameter(
                     f"{self.prefix}{latent}_scale", torch.full_like(value, self.init_scale), transform=LogTransform()
                 )
+        elif family == "delta":
+            self.locs = {}
+            for latent, value in self.layout.unpack(initial).items():
+                self.locs[latent] = VariationalParameter(f"{self.prefix}{latent}_loc", value.clone())
         elif family == "full_rank":
             self.loc_parameter = VariationalParameter(f"{self.prefix}loc", initial.clone())
             self.scale_tril_parameter = ScaleTrilParameter(
@@ -365,6 +372,8 @@ class Group:
                 table[self.locs[latent].name] = self.locs[latent]
                 table[self.scales[latent].name] = self.scales[latent]
             return table
+        if self.family == "delta":
+            return {self.locs[latent].name: self.locs[latent] for latent in self.names}
         if self.family == "low_rank":
             parameters = (self.loc_parameter, self.scale_parameter, self.cov_factor_parameter)
         else:
@@ -377,7 +386,7 @@ class Group:
     @property
     def loc(self):
         """Mean of the group in the unconstrained space, as a flat vector."""
-        if self.family == "mean_field":
+        if self.family in ("mean_field", "delta"):
             return self._flat(self.locs)
         return self.loc_parameter.value
 
@@ -388,7 +397,7 @@ class Group:
             return self._flat(self.scales)
         if self.family == "low_rank":
             return self.scale_parameter.value
-        raise AttributeError("scale is defined for mean-field and low-rank groups; a full-rank group has scale_tril.")
+        raise AttributeError(f"scale is defined for mean-field and low-rank groups, not for a {self.family} group.")
 
     @property
     def scale_tril(self):
@@ -406,6 +415,8 @@ class Group:
 
     def _transform(self, eps):
         """Unconstrained draws ``(n, D)`` from standard normal noise ``(n, D)`` (``(n, D + rank)`` for low-rank)."""
+        if self.family == "delta":
+            return self.loc.unsqueeze(0).expand(eps.shape[0], -1)
         if self.family == "mean_field":
             return self.loc + eps * self.scale
         if self.family == "low_rank":
@@ -415,6 +426,8 @@ class Group:
 
     def _noise(self, n, generator=None):
         options = dict(dtype=self.layout.dtype, device=self.layout.device, generator=generator)
+        if self.family == "delta":
+            return torch.zeros(n, self.layout.dim, dtype=self.layout.dtype, device=self.layout.device)
         eps = torch.randn(n, self.layout.dim, **options)
         if self.family == "low_rank":
             eps = torch.cat([eps, torch.randn(n, self.rank, **options)], dim=-1)
@@ -451,6 +464,8 @@ class Group:
         pass
 
     def log_q(self, i):
+        if self.family == "delta":
+            return torch.tensor(0.0, dtype=self.layout.dtype, device=self.layout.device)
         eps = self._eps[i]
         if self.family == "mean_field":
             return (-0.5 * eps ** 2 - torch.log(self.scale) - 0.5 * _LOG_2PI).sum()
@@ -466,6 +481,11 @@ class Group:
     def accumulate(self, i, model_grads, grads):
         """Add the reparameterised gradient of ``log p`` plus the entropy gradient at draw ``i`` to ``grads``."""
         g = self.layout.pack(model_grads)
+        if self.family == "delta":
+            for latent, (start, end) in self.layout.slices.items():
+                shape = self.locs[latent].value.shape
+                grads[self.locs[latent].name] += g[start:end].reshape(shape)
+            return
         eps = self._eps[i]
         if self.family == "mean_field":
             grad_scale = g * eps + 1 / self.scale
@@ -488,6 +508,8 @@ class Group:
 
     # --- moments ----------------------------------------------------------------
     def _unconstrained_covariance(self):
+        if self.family == "delta":
+            return torch.zeros(self.layout.dim, self.layout.dim, dtype=self.layout.dtype, device=self.layout.device)
         if self.family == "mean_field":
             return torch.diag(self.scale ** 2)
         if self.family == "low_rank":
@@ -520,6 +542,12 @@ class Group:
         groups = {self.name: list(self.names)} if self.name is not None else {}
         if space == "unconstrained":
             return GuideMoments(space, self.names, dict(self.layout.shapes), loc, cov, groups=groups)
+        if self.family == "delta":
+            constrained = self.layout.to_constrained(self.model, loc)
+            shapes = {latent: tuple(constrained[latent].shape) for latent in self.names}
+            mean = torch.cat([constrained[latent].reshape(-1).to(loc.dtype) for latent in self.names])
+            zero_cov = torch.zeros(mean.numel(), mean.numel(), dtype=loc.dtype, device=loc.device)
+            return GuideMoments(space, self.names, shapes, mean, zero_cov, groups=groups)
 
         kinds = {latent: _elementwise_kind(self.model.params[latent].distribution.transform) for latent in self.names}
         exact = [latent for latent in self.names if kinds[latent][0] != "other"]

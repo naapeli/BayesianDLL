@@ -52,26 +52,46 @@ _BASELINE_DECAY = 0.9
 
 
 def scaled_log_joint(model, scales=None):
-    """``log p`` in the unconstrained space with observed terms ``name`` scaled by ``scales[name]``."""
+    """``log p`` in the unconstrained space with observed or local-latent terms ``name`` scaled by ``scales[name]``."""
     log_p = model.model_log_prob()
     for name, scale in (scales or {}).items():
-        observed = model.observed_params[name]
-        log_p = log_p + (scale - 1) * observed.distribution.log_pdf(observed.observed_values).sum()
+        if name in model.observed_params:
+            observed = model.observed_params[name]
+            log_p = log_p + (scale - 1) * observed.distribution.log_pdf(observed.observed_values).sum()
+        elif name in model.params:
+            parameter = model.params[name]
+            log_p = log_p + (scale - 1) * parameter.distribution._log_prob_unconstrained(parameter.unconstrained_value)
     return log_p
 
 
-def scaled_log_joint_grad(model, names, scales=None):
-    """Hand-written gradient of :func:`scaled_log_joint` w.r.t. the unconstrained ``names``."""
-    grads = model.joint_grad_log_prob(list(names))
-    if scales:
-        by_scale = {}
-        for name, scale in scales.items():
-            by_scale.setdefault(scale, set()).add(name)
-        for scale, terms in by_scale.items():
-            extra = model._reverse_pass(list(names), active_terms=terms)
-            for name in names:
-                grads[name] = grads[name] + (scale - 1) * extra[name]
-    return grads
+def scaled_log_joint_grad(model, names, scales=None, constrained_names=None):
+    """Hand-written gradient of :func:`scaled_log_joint` w.r.t. the unconstrained (or ``constrained_names``) ``names``."""
+    from .. import _batching
+
+    names = list(names)
+    constrained_set = set(constrained_names) if constrained_names else None
+    if model.n_chains is not None and model._batch_mode == "loop":
+        return model._loop_over_chains(lambda: scaled_log_joint_grad(model, names, scales, constrained_names=constrained_set))
+
+    def _compute():
+        if constrained_set and not model._enumeration_groups:
+            grads = model._reverse_pass(names, constrained_names=constrained_set)
+        else:
+            grads = model.joint_grad_log_prob(names)
+        if scales:
+            by_scale = {}
+            for name, scale in scales.items():
+                by_scale.setdefault(scale, set()).add(name)
+            for scale, terms in by_scale.items():
+                extra = model._reverse_pass(names, active_terms=terms, constrained_names=constrained_set)
+                for name in names:
+                    grads[name] = grads[name] + (scale - 1) * extra[name]
+        return grads
+
+    if model.n_chains is not None:
+        with _batching.batched_evaluation(model.n_chains):
+            return _compute()
+    return _compute()
 
 
 def _set_guide_values(guide, values):
@@ -110,6 +130,10 @@ def _draw_entry(name, distribution, n, shape):
         ) from None
 
 
+def _add_dict(table, key, value):
+    table[key] = table[key] + value if key in table else value
+
+
 class HandWrittenEntries:
     """The hand-written ``RandomParameter`` entries of a :class:`Guide`, as one piece of the ELBO estimator.
 
@@ -117,10 +141,12 @@ class HandWrittenEntries:
     a real-line entry gives the latent's unconstrained value, a
     support-matched entry its constrained value, and a guide deterministic
     named like a model latent its constrained value as a function of one
-    auxiliary entry. Entries with ``has_rsample`` use the reparameterisation
-    trick; the others use the score function with the full ELBO sample as
-    their learning signal (see :func:`estimate_elbo`). The entries are
-    mutually independent and independent of the groups.
+    auxiliary entry. Entries may also depend on deterministic encoder graphs
+    built from ``Data`` and ``VariationalParameter`` objects (amortized VI).
+    Entries with ``has_rsample`` use the reparameterisation trick; the others
+    use the score function with the full ELBO sample as their learning signal
+    (see :func:`estimate_elbo`). The entries are mutually independent and
+    independent of the groups.
     """
 
     def __init__(self, guide, plan, model):
@@ -128,13 +154,46 @@ class HandWrittenEntries:
         self.plan = plan
         self.model = model
         self._saved = {}
+        self._vp_table = None
+        self._vp_keys = {}
+        self._build_vp_table()
+
+    _supports_local_scales = True
+
+    def _build_vp_table(self):
+        table = {}
+        by_id = {}
+        keys = {}
+
+        def register(owner_name, vp_name, vp):
+            vp_id = id(vp)
+            if vp_id in by_id:
+                keys[(owner_name, vp_name)] = by_id[vp_id]
+                return
+            key = f"{owner_name}_{vp_name}"
+            table[key] = vp
+            by_id[vp_id] = key
+            keys[(owner_name, vp_name)] = key
+
+        for name in self.plan.active:
+            for vp_name, vp in self.guide.params[name].distribution.variational_parameters.items():
+                register(name, vp_name, vp)
+        for det_name in self.plan.encoder_nodes:
+            det = self.guide.deterministic_params[det_name]
+            for vp_name, vp in getattr(det, "variational_parameters", {}).items():
+                register(det_name, vp_name, vp)
+
+        self._vp_table = table
+        self._vp_keys = keys
 
     def variational_parameters(self):
-        table = {}
-        for name in self.plan.active:
-            for parameter_name, variational_parameter in self.guide.params[name].distribution.variational_parameters.items():
-                table[f"{name}_{parameter_name}"] = variational_parameter
-        return table
+        return dict(self._vp_table)
+
+    def _scale_of(self, name, scales):
+        if not scales:
+            return 1.0
+        target = self.plan.sources[name] if self.plan.modes[name] == "auxiliary" else name
+        return float(scales.get(target, 1.0))
 
     def gradient_names(self):
         plan = self.plan
@@ -143,14 +202,32 @@ class HandWrittenEntries:
             for name in plan.active if plan.reparametrized[name]
         ]
 
+    def constrained_gradient_names(self):
+        """Constrained-mode reparameterised latents whose transform is non-elementwise (e.g. simplex)."""
+        plan = self.plan
+        names = []
+        for name in plan.active:
+            if not plan.reparametrized[name] or plan.modes[name] != "constrained":
+                continue
+            param = self.model.params[name]
+            if param.unconstrained_value.shape != param.constrained_value.shape:
+                names.append(name)
+        return names
+
     def draw(self, n, reparametrized=True):
         """Draw ``n`` values of every entry (with the sample derivatives when ``reparametrized``)."""
+        from ._guide import _live_guide_shape
+
         plan, guide = self.plan, self.guide
         self._draws, self._dz, self._scores = {}, {}, []
         for name in plan.active:
             parameter = guide.params[name]
-            shape = parameter.constrained_value.shape
+            shape = _live_guide_shape(parameter, self.model, plan.modes[name])
             if reparametrized and plan.reparametrized[name]:
+                if hasattr(parameter.distribution, "rsample_vjp"):
+                    self._draws[name] = _draw_entry(name, parameter.distribution, n, shape)
+                    self._dz[name] = None
+                    continue
                 try:
                     self._draws[name], self._dz[name] = draw_shaped(parameter.distribution, n, shape, reparametrized=True)
                     continue
@@ -158,7 +235,7 @@ class HandWrittenEntries:
                     plan.reparametrized[name] = False
             self._draws[name] = _draw_entry(name, parameter.distribution, n, shape)
 
-    def to_model(self, i, jacobian=True):
+    def to_model(self, i, jacobian=True, scales=None):
         """Unconstrained model values of draw ``i`` and ``log|d eta / d u|``.
 
         The guide values stay set (for the guide deterministics) until :meth:`release`.
@@ -172,20 +249,22 @@ class HandWrittenEntries:
         self._chain = {}  # d/du log|f'(u)| of the deterministic targets
         for name in plan.active:
             mode = plan.modes[name]
+            scale = self._scale_of(name, scales)
             if mode == "unconstrained":
                 eta[name] = u[name]
             elif mode == "constrained":
                 transform = model.params[name].distribution.transform
                 eta[name] = transform.forward(u[name])
                 if jacobian:
-                    log_jacobian = log_jacobian - transform.log_abs_det_jacobian(eta[name])
+                    log_jacobian = log_jacobian - scale * transform.log_abs_det_jacobian(eta[name])
         for target, (deterministic, source) in plan.targets.items():
+            scale = self._scale_of(source, scales)
             transform = model.params[target].distribution.transform
             eta[target] = transform.forward(deterministic.constrained_value)
             if not jacobian:
                 continue
             derivative = _derivative_of_source(deterministic, source, u[source])
-            log_jacobian = log_jacobian + torch.log(derivative.abs()).sum() - transform.log_abs_det_jacobian(eta[target])
+            log_jacobian = log_jacobian + scale * (torch.log(derivative.abs()).sum() - transform.log_abs_det_jacobian(eta[target]))
             if plan.reparametrized[source]:
                 # d/du log|f'(u)| by central differences of the hand-written
                 # elementwise derivative f'.
@@ -199,14 +278,19 @@ class HandWrittenEntries:
                 self._chain[source] = (logs[0] - logs[1]) / (2 * step)
         return eta, log_jacobian
 
-    def in_model(self, i, model_grads):
+    def in_model(self, i, model_grads, scales=None):
         """Transform derivatives that need the model set to draw ``i`` (called inside the model context)."""
         plan, model = self.plan, self.model
         self._eta_derivatives = {}
+        direct_constrained = set(self.constrained_gradient_names())
         for name in plan.active:
             if not plan.reparametrized[name] or plan.modes[name] == "unconstrained":
                 continue
             target = name if plan.modes[name] == "constrained" else plan.sources[name]
+            if target in direct_constrained:
+                self._eta_derivatives[name] = (model_grads[target], None)
+                continue
+            scale = self._scale_of(name, scales)
             transform = model.params[target].distribution.transform
             eta_value = model.params[target].unconstrained_value
             jacobian = transform.derivative(eta_value)
@@ -214,7 +298,7 @@ class HandWrittenEntries:
                 raise NotImplementedError(
                     f"Reparameterised gradients of a constrained-space guide for '{target}' need an elementwise transform."
                 )
-            self._eta_derivatives[name] = (model_grads[target] - transform.grad_log_abs_det_jacobian(eta_value), jacobian)
+            self._eta_derivatives[name] = (model_grads[target] - scale * transform.grad_log_abs_det_jacobian(eta_value), jacobian)
         self._derivatives = {
             source: _derivative_of_source(deterministic, source, self._u[source])
             for deterministic, source in plan.targets.values()
@@ -226,36 +310,107 @@ class HandWrittenEntries:
             _restore_guide_values(self.guide, self._saved)
         self._saved = {}
 
-    def log_q(self, i):
+    def log_q(self, i, scales=None):
         log_q = 0.0
         for name in self.plan.active:
-            log_q = log_q + self.guide.params[name].distribution.log_pdf(self._u[name]).sum()
+            scale = self._scale_of(name, scales)
+            log_q = log_q + scale * self.guide.params[name].distribution.log_pdf(self._u[name]).sum()
         return log_q
 
-    def accumulate(self, i, model_grads, grads):
+    def _backprop_encoder(self, cotangents):
+        """Reverse VJP pass through amortized deterministic encoder nodes into their VariationalParameters."""
+        encoder_set = set(self.plan.encoder_nodes)
+        vp_grads = {}
+        for det_name in reversed(self.plan.encoder_nodes):
+            if det_name not in cotangents:
+                continue
+            deterministic = self.guide.deterministic_params[det_name]
+            bar = cotangents[det_name]
+            if getattr(deterministic, "vjp_func", None) is not None:
+                input_values = deterministic.input_values()
+                input_grads = deterministic.vjp(bar, input_values)
+                for inp, value in zip(deterministic.inputs, input_values):
+                    inp_name = getattr(inp, "name", None)
+                    if inp_name in encoder_set and inp_name in input_grads:
+                        _add_dict(cotangents, inp_name, _sum_to_shape(input_grads[inp_name], value.shape))
+                        input_grads.pop(inp_name)
+            else:
+                local = deterministic.derivatives()
+                for inp in deterministic.inputs:
+                    inp_name = getattr(inp, "name", None)
+                    if inp_name in encoder_set and inp_name in local:
+                        derivative = torch.as_tensor(local[inp_name], dtype=bar.dtype, device=bar.device)
+                        target_shape = self.guide.deterministic_params[inp_name].constrained_value.shape
+                        if derivative.ndim == 2 and derivative.shape != bar.shape and derivative.shape[0] == bar.numel():
+                            _add_dict(cotangents, inp_name, (bar.reshape(-1) @ derivative).reshape(target_shape))
+                        else:
+                            _add_dict(cotangents, inp_name, _sum_to_shape(bar * derivative, target_shape))
+            variational_vjp = getattr(deterministic, "variational_vjp", None)
+            if variational_vjp is not None:
+                for vp_name, grad in variational_vjp(bar).items():
+                    key = self._vp_keys[(det_name, vp_name)]
+                    _add_dict(vp_grads, key, grad)
+        return vp_grads
+
+    def accumulate(self, i, model_grads, grads, scales=None):
         """Add the pathwise gradients of draw ``i`` to ``grads``; record the score terms."""
         plan, u = self.plan, self._u
+        encoder_set = set(plan.encoder_nodes)
+        encoder_cotangents = {}
         for name in plan.active:
             distribution = self.guide.params[name].distribution
+            scale = self._scale_of(name, scales)
             param_grads = distribution.log_pdf_param_grads(u[name])
-            keys = {f"{name}_{vp_name}": vp for vp_name, vp in distribution.variational_parameters.items()}
             if not plan.reparametrized[name]:
-                self._scores.append((i, {key: _sum_to_shape(param_grads[vp.name], vp.value.shape) for key, vp in keys.items()}))
+                score_entry = {}
+                for vp_name, vp in distribution.variational_parameters.items():
+                    key = self._vp_keys[(name, vp_name)]
+                    _add_dict(score_entry, key, scale * _sum_to_shape(param_grads[vp.name], vp.value.shape))
+                if encoder_set:
+                    score_cotangents = {}
+                    for parent in distribution.parameters:
+                        if parent in encoder_set and parent in param_grads:
+                            p_shape = self.guide.deterministic_params[parent].constrained_value.shape
+                            _add_dict(score_cotangents, parent, _sum_to_shape(scale * param_grads[parent], p_shape))
+                    if score_cotangents:
+                        for key, grad in self._backprop_encoder(score_cotangents).items():
+                            _add_dict(score_entry, key, grad)
+                self._scores.append((i, score_entry))
                 continue
             mode = plan.modes[name]
             if mode == "unconstrained":
                 grad_u = model_grads[name]
             elif mode == "constrained":
                 outer, jacobian = self._eta_derivatives[name]
-                grad_u = outer / jacobian
+                grad_u = outer if jacobian is None else outer / jacobian
             else:
                 outer, jacobian = self._eta_derivatives[name]
-                grad_u = outer * self._derivatives[name] / jacobian + self._chain[name]
-            grad_u = grad_u.reshape(u[name].shape) - distribution.log_pdf_grad(u[name])
-            for key, vp in keys.items():
-                grad = -_sum_to_shape(param_grads[vp.name], vp.value.shape)
-                if vp.name in self._dz[name]:
+                grad_u = outer * self._derivatives[name] / jacobian + scale * self._chain[name]
+            grad_u = grad_u.reshape(u[name].shape) - scale * distribution.log_pdf_grad(u[name])
+            vjp_grads = distribution.rsample_vjp(grad_u, u[name]) if hasattr(distribution, "rsample_vjp") else None
+            for vp_name, vp in distribution.variational_parameters.items():
+                key = self._vp_keys[(name, vp_name)]
+                grad = -scale * _sum_to_shape(param_grads[vp.name], vp.value.shape)
+                if vjp_grads is not None:
+                    if vp.name in vjp_grads:
+                        grad = grad + _sum_to_shape(vjp_grads[vp.name], vp.value.shape)
+                elif vp.name in self._dz[name]:
                     grad = grad + _sum_to_shape(grad_u * self._dz[name][vp.name][i], vp.value.shape)
+                grads[key] = grads[key] + grad
+            if encoder_set:
+                for parent in distribution.parameters:
+                    if parent not in encoder_set:
+                        continue
+                    p_shape = self.guide.deterministic_params[parent].constrained_value.shape
+                    grad = -scale * param_grads[parent] if parent in param_grads else torch.zeros_like(u[name])
+                    if vjp_grads is not None:
+                        if parent in vjp_grads:
+                            grad = grad + vjp_grads[parent]
+                    elif parent in self._dz[name]:
+                        grad = grad + grad_u * self._dz[name][parent][i]
+                    _add_dict(encoder_cotangents, parent, _sum_to_shape(grad, p_shape))
+        if encoder_cotangents:
+            for key, grad in self._backprop_encoder(encoder_cotangents).items():
                 grads[key] = grads[key] + grad
 
     def score_terms(self):
@@ -315,43 +470,72 @@ def estimate_elbo(model, pieces, n_samples, scales=None, baseline_owner=None, kl
     for piece in pieces:
         piece.draw(n_samples)
     names = []
+    constrained_names = set()
     for piece in pieces:
         names += [name for name in piece.gradient_names() if name not in names]
+        if hasattr(piece, "constrained_gradient_names"):
+            constrained_names.update(piece.constrained_gradient_names())
 
     values, signals = [], []
     for i in range(n_samples):
         eta, log_jacobian = {}, 0.0
         try:
             for piece in pieces:
-                values_i, jacobian_i = piece.to_model(i)
+                if getattr(piece, "_supports_local_scales", False):
+                    values_i, jacobian_i = piece.to_model(i, scales=scales)
+                else:
+                    values_i, jacobian_i = piece.to_model(i)
                 eta.update(values_i)
                 log_jacobian = log_jacobian + jacobian_i
             with model.temporarily_set_many(eta):
                 log_p = scaled_log_joint(model, scales)
-                model_grads = scaled_log_joint_grad(model, names, scales) if names else {}
+                model_grads = scaled_log_joint_grad(model, names, scales, constrained_names=constrained_names) if names else {}
                 tempered = log_p
                 if annealed:
-                    # log p(theta) + log p(y | theta) / w and its gradient.
+                    # log p(theta) + log p(y | theta) / w and its gradient,
+                    # scaling local latent prior terms consistently with scales.
                     log_prior = model._log_prob_of_terms(prior_parameters, [])
+                    for name, scale in (scales or {}).items():
+                        if name in prior_names:
+                            param = model.params[name]
+                            log_prior = log_prior + (scale - 1) * param.distribution._log_prob_unconstrained(param.unconstrained_value)
                     tempered = log_prior + (log_p - log_prior) / kl_weight
                     if names:
-                        prior_grads = model._reverse_pass(names, active_terms=prior_names)
+                        prior_grads = model._reverse_pass(names, active_terms=prior_names, constrained_names=constrained_names)
+                        if scales:
+                            by_scale = {}
+                            for name, scale in scales.items():
+                                if name in prior_names:
+                                    by_scale.setdefault(scale, set()).add(name)
+                            for scale, terms in by_scale.items():
+                                extra = model._reverse_pass(names, active_terms=terms, constrained_names=constrained_names)
+                                for name in names:
+                                    prior_grads[name] = prior_grads[name] + (scale - 1) * extra[name]
                         model_grads = {
                             name: prior_grads[name] + (model_grads[name] - prior_grads[name]) / kl_weight
                             for name in names
                         }
                 for piece in pieces:
-                    piece.in_model(i, model_grads)
+                    if getattr(piece, "_supports_local_scales", False):
+                        piece.in_model(i, model_grads, scales=scales)
+                    else:
+                        piece.in_model(i, model_grads)
         finally:
             for piece in pieces:
                 piece.release(i)
         log_q = 0.0
         for piece in pieces:
-            log_q = log_q + piece.log_q(i)
+            if getattr(piece, "_supports_local_scales", False):
+                log_q = log_q + piece.log_q(i, scales=scales)
+            else:
+                log_q = log_q + piece.log_q(i)
         values.append(log_p + log_jacobian - log_q)
         signals.append(kl_weight * (tempered + log_jacobian - log_q) if annealed else values[-1])
         for piece in pieces:
-            piece.accumulate(i, model_grads, grads)
+            if getattr(piece, "_supports_local_scales", False):
+                piece.accumulate(i, model_grads, grads, scales=scales)
+            else:
+                piece.accumulate(i, model_grads, grads)
 
     total = sum(values) / n_samples
     if annealed:

@@ -217,15 +217,24 @@ def test_nuts_default_target_acceptance_is_0_8():
 
 def test_sampler_setting_names_are_not_shared_between_samplers():
     from BayesianDLL.Samplers import _vectorized_samplers as vs
-    from BayesianDLL.Samplers._sample import _SAMPLER_CLASSES, _tunable_arguments
+    from BayesianDLL.Samplers._SGMCMC import VectorizedSGHMC, VectorizedSGLD
+    from BayesianDLL.Samplers._sample import _SAMPLER_CLASSES, _SGMCMC_SAMPLERS, _tunable_arguments
     names = {kind: _tunable_arguments(cls) for kind, cls in _SAMPLER_CLASSES.items()}
     kinds = list(names)
     for i, first in enumerate(kinds):
         for second in kinds[i + 1:]:
+            if {first, second} <= _SGMCMC_SAMPLERS:
+                continue
             assert not names[first] & names[second], (first, second, names[first] & names[second])
     # The vectorized samplers take the settings filtered for their scalar counterparts.
-    vectorized = {"nuts": vs.VectorizedNUTS, "metropolis": vs.VectorizedMetropolis,
-                  "gibbs": vs.VectorizedFiniteGibbs, "slice": vs.VectorizedSlice}
+    vectorized = {
+        "nuts": vs.VectorizedNUTS,
+        "metropolis": vs.VectorizedMetropolis,
+        "gibbs": vs.VectorizedFiniteGibbs,
+        "slice": vs.VectorizedSlice,
+        "sgld": VectorizedSGLD,
+        "sghmc": VectorizedSGHMC,
+    }
     for kind, cls in vectorized.items():
         assert _tunable_arguments(cls) - {"n_chains"} == names[kind], kind
 
