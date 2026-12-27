@@ -3,7 +3,8 @@ import math
 import pytest
 import torch
 
-from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, sample
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter
+from BayesianDLL.Samplers import sample
 from BayesianDLL.Distributions import (
     Bernoulli,
     ContinuousReal,

@@ -29,7 +29,8 @@ component: ``-log 0.3 = 1.20`` and ``-log 0.7 = 0.36``.
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Guide, Model, RandomParameter, VariationalParameter
+from BayesianDLL import Model, RandomParameter
+from BayesianDLL.Variational import Guide, VariationalParameter
 from BayesianDLL.Distributions import Mixture, Normal
 from BayesianDLL.Distributions.Transforms import LogTransform
 from BayesianDLL.Variational import bbvi

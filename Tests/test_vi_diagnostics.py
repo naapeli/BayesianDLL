@@ -4,15 +4,8 @@ import math
 import pytest
 import torch
 
-from BayesianDLL import (
-    DeterministicParameter,
-    Group,
-    Guide,
-    Model,
-    ObservedParameter,
-    RandomParameter,
-    VariationalParameter,
-)
+from BayesianDLL import DeterministicParameter, Model, ObservedParameter, RandomParameter
+from BayesianDLL.Variational import Group, Guide, VariationalParameter
 from BayesianDLL.Distributions import Exponential, HalfNormal, LogNormal, Normal
 from BayesianDLL.Distributions.Transforms import LogTransform
 from BayesianDLL.Evaluation import VIDiagnosticsResult, check_diagnostics

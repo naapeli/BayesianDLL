@@ -17,7 +17,8 @@ import warnings
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Model, ObservedParameter, RandomParameter, sample
+from BayesianDLL import Model, ObservedParameter, RandomParameter
+from BayesianDLL.Samplers import sample
 from BayesianDLL.Deterministic import InvertibleMA, StationaryAR
 from BayesianDLL.Distributions import HalfNormal, Uniform
 from BayesianDLL.TimeSeries import SARIMA

@@ -29,7 +29,8 @@ import math
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Variational import Guide
 from BayesianDLL.Deterministic import Exp, GELU, LayerNorm, ReLU, Reshape, SiLU, Transpose
 from BayesianDLL.Distributions import Normal
 from BayesianDLL.Variational import bbvi
@@ -94,41 +95,22 @@ def build_model(act_name):
 # %%
 # Fitting ReLU, GELU, and SiLU variants with BBVI
 # -----------------------------------------------
+# ``model.evaluate(f, trace, data={x_in: grid})`` evaluates the model's
+# deterministic output directly across posterior draws at the new test grid—no
+# manual PyTorch re-implementation of the network is needed.
 grid_raw = torch.linspace(-3.2, 3.2, 160, dtype=torch.float64)
 grid = ((grid_raw - x_mean) / x_std).unsqueeze(-1)
-
-
-def eval_network(act_name, trace, grid_tensor):
-    act_fn = {"ReLU": torch.relu, "GELU": torch.nn.functional.gelu, "SiLU": torch.nn.functional.silu}[act_name]
-    W_in = trace["W_in"].squeeze(0)
-    b_in = trace["b_in"].squeeze(0)
-    gamma = trace["gamma"].squeeze(0)
-    beta = trace["beta"].squeeze(0)
-    W_mix = trace["W_mix"].squeeze(0)
-    w_out = trace["w_out"].squeeze(0)
-    b_out = trace["b_out"].squeeze(0)
-
-    h = act_fn(grid_tensor.unsqueeze(0) @ W_in + b_in.unsqueeze(1))
-    mean = h.mean(dim=-1, keepdim=True)
-    var = ((h - mean) ** 2).mean(dim=-1, keepdim=True)
-    h_norm = (h - mean) * torch.rsqrt(var + 1e-5) * gamma.unsqueeze(1) + beta.unsqueeze(1)
-    grouped = h_norm.reshape(h_norm.shape[0], -1, 2, n_hidden // 2)
-    transposed = grouped.transpose(-2, -1)
-    mixed = (transposed @ W_mix.unsqueeze(1)).reshape(h_norm.shape[0], -1, n_hidden)
-    residual = h_norm + 0.5 * act_fn(mixed)
-    f_std = (residual @ w_out.unsqueeze(-1)).squeeze(-1) + b_out
-    return y_mean + y_std * f_std
 
 
 fits = {}
 for seed_idx, act_name in enumerate(ACTIVATIONS):
     torch.manual_seed(10 + seed_idx)
-    model, x_in, _ = build_model(act_name)
+    model, x_in, f = build_model(act_name)
     guide = Guide(model, default_family="mean_field", init_scale=0.05)
     history = bbvi(model, guide, n_samples=2, epochs=450, lr=0.035, lrd=0.997,
                    callback_frequency=10, verbose=False)
     trace = guide.sample(200)
-    f_draws = eval_network(act_name, trace, grid)
+    f_draws = y_mean + y_std * model.evaluate(f, trace, data={x_in: grid}).squeeze(0)
     rms = (f_draws.mean(0) - target_fn(grid_raw))[grid_raw.abs() <= 2.6].square().mean().sqrt().item()
     print(f"{act_name:>4}: final ELBO {sum(history[-15:]) / 15:7.2f}, "
           f"in-range RMS {rms:.3f}, mean sigma {trace['sigma'].mean().item() * y_std.item():.3f}")

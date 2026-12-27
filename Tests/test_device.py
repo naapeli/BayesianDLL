@@ -20,15 +20,15 @@ import warnings
 import pytest
 import torch
 
-from BayesianDLL import (
-    Data, Model, ObservedParameter, RandomParameter, laplace, plate, sample, sample_smc,
-)
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Samplers import sample, sample_smc
+from BayesianDLL.Variational import laplace
 from BayesianDLL.Deterministic import Affine, Index
 from BayesianDLL.Distributions import Bernoulli, HalfCauchy, HalfNormal, Normal, Uniform
 from BayesianDLL.Evaluation import loo
 from BayesianDLL.GP import ExactGP, RBF
 from BayesianDLL.Variational import bbvi
-from BayesianDLL import Guide
+from BayesianDLL.Variational import Guide
 
 
 CUDA = torch.cuda.is_available()

@@ -2,6 +2,7 @@ import os
 import sys
 
 import matplotlib
+from sphinx_gallery.sorting import ExplicitOrder
 
 matplotlib.use("Agg")
 
@@ -49,6 +50,21 @@ sphinx_gallery_conf = {
     "backreferences_dir": "gen_modules/backreferences",
     "doc_module": ("BayesianDLL",),
     "reference_url": {"BayesianDLL": None},
+    "subsection_order": ExplicitOrder([
+        "../../examples/getting_started",
+        "../../examples/bayesian_regression",
+        "../../examples/hierarchical_models",
+        "../../examples/likelihoods",
+        "../../examples/gaussian_mixture_models",
+        "../../examples/gaussian_processes",
+        "../../examples/time_series",
+        "../../examples/bayesian_neural_networks",
+        "../../examples/generative_models",
+        "../../examples/sampling",
+        "../../examples/variational_inference",
+        "../../examples/map_laplace_and_em",
+        "../../examples/evaluation",
+    ]),
     "within_subsection_order": "FileNameSortKey",
     "nested_sections": False,  # keeps each section once in the sidebar
     # Number of examples run at the same time (set GALLERY_JOBS; 1 runs them one by one)

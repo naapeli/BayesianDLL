@@ -89,11 +89,12 @@ samples at new inputs:
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, VariationalParameter, bbvi, plate
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
 from BayesianDLL.Deterministic import Exp
 from BayesianDLL.Distributions import Normal
 from BayesianDLL.Evaluation import Graphics, summary
 from BayesianDLL.GP import ExactGP, RBF
+from BayesianDLL.Variational import Guide, VariationalParameter, bbvi
 
 
 x = torch.linspace(0.0, 1.0, 18, dtype=torch.float64)

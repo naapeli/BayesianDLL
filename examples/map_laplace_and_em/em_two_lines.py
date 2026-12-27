@@ -28,7 +28,8 @@ import time
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, em, marginalize, plate
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, marginalize, plate
+from BayesianDLL.Variational import em
 from BayesianDLL.Distributions import Bernoulli, Beta, HalfNormal, Normal, Ordered
 
 

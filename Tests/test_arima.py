@@ -297,7 +297,7 @@ def test_nuts_recovers_sarima11():
         q = RandomParameter("q", Uniform(-1, 1), shape=1)
         sigma = RandomParameter("sigma", HalfNormal(2.0))
         ObservedParameter("x", SARIMA(ar=StationaryAR("phi", r), ma=InvertibleMA("theta", q), scale=sigma), truth)
-    from BayesianDLL import sample
+    from BayesianDLL.Samplers import sample
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         res = sample(40, 40, n_chains=2, max_depth=5, model=model, progress_bar=False, seed=2, chain_method="vectorized")

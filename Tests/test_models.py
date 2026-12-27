@@ -1,10 +1,8 @@
 import pytest
 import torch
 
-from BayesianDLL import (
-    Data, DeterministicParameter, Model, ObservedParameter, RandomParameter,
-    VariationalParameter, plate, condition,
-)
+from BayesianDLL import Data, DeterministicParameter, Model, ObservedParameter, RandomParameter, plate, condition
+from BayesianDLL.Variational import VariationalParameter
 from BayesianDLL.Distributions import Bernoulli, Dirichlet, Exponential, Normal
 from BayesianDLL.Distributions._resolve import resolve
 from BayesianDLL._active_model._active_model import get_active_model

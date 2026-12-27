@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 import torch
 
-from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, sample
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter
+from BayesianDLL.Samplers import sample
 from BayesianDLL.Distributions import InverseWishart, Normal
 from BayesianDLL.TimeSeries import StateSpace, VAR
 from BayesianDLL.TimeSeries._var import _is_var_stationary, _var_companion

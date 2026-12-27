@@ -487,7 +487,7 @@ def estimate_elbo(model, pieces, n_samples, scales=None, baseline_owner=None, kl
                     values_i, jacobian_i = piece.to_model(i)
                 eta.update(values_i)
                 log_jacobian = log_jacobian + jacobian_i
-            with model.temporarily_set_many(eta):
+            with model.temporarily_set_many(eta), model._cached_forward():
                 log_p = scaled_log_joint(model, scales)
                 model_grads = scaled_log_joint_grad(model, names, scales, constrained_names=constrained_names) if names else {}
                 tempered = log_p

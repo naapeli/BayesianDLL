@@ -1,5 +1,6 @@
 Hierarchical Models
 ===================
 
-Partial pooling, centered vs. non-centered parameterisations, and correlated
-group effects using ``LKJCholesky`` and deterministic nodes.
+Partial pooling with varying intercepts, centered vs. non-centered
+parameterisations (Eight Schools), correlated varying effects with
+``LKJCholesky``, and sum-to-zero ANOVA with ``ZeroSumNormal``.

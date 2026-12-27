@@ -3,7 +3,8 @@
 import pytest
 import torch
 
-from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate, sample
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Samplers import sample
 from BayesianDLL.Distributions import Bernoulli, Normal
 from BayesianDLL.Samplers import SGHMC, SGLD
 
@@ -138,3 +139,75 @@ def test_sgmcmc_validation_errors():
         SGHMC(lambda x: x, friction=1.5)
     with pytest.raises(ValueError, match="num_leapfrog"):
         SGHMC(lambda x: x, num_leapfrog=0)
+    with pytest.raises(ValueError, match="precondition_decay"):
+        SGLD(lambda x: x, precondition=True, precondition_decay=1.0)
+    with pytest.raises(ValueError, match="precondition_eps"):
+        SGHMC(lambda x: x, precondition=True, precondition_eps=0.0)
+
+
+@pytest.mark.parametrize("sampler_name,kwargs", [
+    ("sgld", dict(step_size=3e-2, precondition=True)),
+    ("sghmc", dict(step_size=4e-2, friction=0.1, num_leapfrog=2, precondition=True)),
+])
+@pytest.mark.parametrize("chain_method", ["parallel", "vectorized"])
+def test_preconditioned_sgmcmc_ill_conditioned_minibatch(sampler_name, kwargs, chain_method):
+    """Preconditioned SGLD and Scale-Adapted SGHMC recover an ill-conditioned 2D posterior (30x std ratio)."""
+    torch.manual_seed(0)
+    n = 160
+    sig = torch.tensor([0.5, 15.0], dtype=torch.float64)
+    true_mu = torch.tensor([1.0, -1.5], dtype=torch.float64)
+    y = true_mu + sig * torch.randn(n, 2, dtype=torch.float64)
+    prior_sd = 10.0
+    post_var = 1.0 / (1.0 / prior_sd ** 2 + n / sig ** 2)
+    post_mean = post_var * (y.sum(0) / sig ** 2)
+    post_sd = post_var.sqrt()
+
+    with Model() as model:
+        y_data = Data("y_data", y, event_ndim=1)
+        mu = RandomParameter("mu", Normal(0.0, prior_sd), shape=(2,))
+        with plate("data", y_data):
+            ObservedParameter("y", Normal(mu, sig), y_data)
+
+    result = sample(
+        n_samples=700,
+        warmup_length=400,
+        n_chains=4,
+        model=model,
+        sampler=sampler_name,
+        batch_size=32,
+        chain_method=chain_method,
+        progress_bar=False,
+        check_convergence=False,
+        seed=42,
+        **kwargs,
+    )
+    draws = result["mu"].reshape(-1, 2)
+    assert torch.isfinite(draws).all()
+    # Tight coordinate (post_sd ~ 0.04) and wide coordinate (post_sd ~ 1.18) both recovered accurately
+    assert abs(draws[:, 0].mean().item() - post_mean[0].item()) < 0.06
+    assert abs(draws[:, 0].std().item() - post_sd[0].item()) < 0.03
+    assert abs(draws[:, 1].mean().item() - post_mean[1].item()) < 0.45
+    assert abs(draws[:, 1].std().item() - post_sd[1].item()) < 0.35
+
+
+def test_preconditioned_sgmcmc_freezes_statistics_after_warmup():
+    """Preconditioner statistics adapt during warmup and stay frozen afterwards."""
+    sgld = SGLD(lambda x: -2.0 * x, step_size=1e-2, precondition=True)
+    theta = torch.tensor([2.0, -3.0], dtype=torch.float64)
+    for _ in range(5):
+        theta, *_ = sgld.step(theta, warmup=True)
+    frozen_s = sgld._s.clone()
+    for _ in range(5):
+        theta, *_ = sgld.step(theta, warmup=False)
+    torch.testing.assert_close(sgld._s, frozen_s)
+
+    sghmc = SGHMC(lambda x: -2.0 * x, step_size=2e-2, friction=0.1, num_leapfrog=2, precondition=True)
+    theta = torch.tensor([2.0, -3.0], dtype=torch.float64)
+    for _ in range(5):
+        theta, *_ = sghmc.step(theta, warmup=True)
+    frozen_mean, frozen_sq, frozen_tau = sghmc._g_mean.clone(), sghmc._g_sq.clone(), sghmc._tau.clone()
+    for _ in range(5):
+        theta, *_ = sghmc.step(theta, warmup=False)
+    torch.testing.assert_close(sghmc._g_mean, frozen_mean)
+    torch.testing.assert_close(sghmc._g_sq, frozen_sq)
+    torch.testing.assert_close(sghmc._tau, frozen_tau)

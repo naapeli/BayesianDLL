@@ -18,6 +18,8 @@ from the posterior predictive distribution, over the training points, the
 held-out points and the true line.
 """
 
+# sphinx_gallery_thumbnail_number = -1
+
 import matplotlib.pyplot as plt
 import torch
 

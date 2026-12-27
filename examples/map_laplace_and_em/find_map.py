@@ -30,7 +30,8 @@ the least-squares line.
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, find_map, plate
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Variational import find_map
 from BayesianDLL.Distributions import HalfNormal, Normal
 
 

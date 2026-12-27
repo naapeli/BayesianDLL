@@ -15,6 +15,8 @@ graph, the joint draws over the exact posterior contours with the true
 values, the marginal posteriors, and the fitted density over the data.
 """
 
+# sphinx_gallery_thumbnail_number = -1
+
 import matplotlib.pyplot as plt
 import torch
 

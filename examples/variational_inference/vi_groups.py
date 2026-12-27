@@ -41,7 +41,8 @@ import time
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Data, Group, Guide, Model, ObservedParameter, RandomParameter, VariationalParameter, plate
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Variational import Group, Guide, VariationalParameter
 from BayesianDLL.Distributions import HalfNormal, LogNormal, Normal
 from BayesianDLL.Distributions.Transforms import LogTransform
 from BayesianDLL.Variational import bbvi

@@ -1040,8 +1040,9 @@ class ExactGP(_GPDistribution):
         from ..Variational._MAP import MAPResult
 
         if trace_or_params is None:
-            if self.owner_model is not None:
-                return self.owner_model.point_trace()
+            owner = getattr(self, "owner_model", None)
+            if owner is not None:
+                return owner.point_trace()
             return self._current_trace()
         if isinstance(trace_or_params, MAPResult):
             mode = trace_or_params.mode()
@@ -1090,8 +1091,8 @@ class ExactGP(_GPDistribution):
         grad_observation_noise : float or torch.Tensor, optional
             Extra observation noise variance added to derivative predictions.
         return_moments : bool, default False
-            If ``True`` (supported with derivative observations), return
-            ``(means, covariances)`` stacked across parameter draws instead of sampling.
+            If ``True``, return ``(means, covariances)`` stacked across
+            parameter draws instead of sampling.
 
         Returns
         -------
@@ -1103,11 +1104,15 @@ class ExactGP(_GPDistribution):
             raise ValueError("include_derivatives=True requires an ExactGP with derivative observations.")
         if grad_observation_noise is not None:
             raise ValueError("grad_observation_noise requires an ExactGP with derivative observations.")
-        if return_moments:
-            raise NotImplementedError("return_moments=True is currently supported for ExactGP with derivative observations.")
         trace = self._normalize_trace(trace_or_params)
         return _exact_gp_predictive(
-            self, trace, observed_values, inputs, n_samples=n_samples, observation_noise=observation_noise
+            self,
+            trace,
+            observed_values,
+            inputs,
+            n_samples=n_samples,
+            observation_noise=observation_noise,
+            return_moments=return_moments,
         )
 
     def _posterior_latent(self, n_samples):
@@ -1212,8 +1217,10 @@ class _DenseExactGP(ExactGP):
         mean = self.mean(x, parameter_values=mean_values)
         return mean + torch.randn((n_samples, _feature_count(x)), dtype=dtype, device=device) @ factor.transpose(-2, -1)
 
-    def _predict(self, trace, observed_values, inputs, n_samples, observation_noise=None):
-        return _dense_exact_gp_predictive(self, trace, observed_values, inputs, n_samples, observation_noise)
+    def _predict(self, trace, observed_values, inputs, n_samples, observation_noise=None, return_moments=False):
+        return _dense_exact_gp_predictive(
+            self, trace, observed_values, inputs, n_samples, observation_noise, return_moments=return_moments
+        )
 
 
 # ----------------------------------------------------------------------------
@@ -1497,8 +1504,10 @@ class _SparseExactGP(ExactGP):
             return mean + first
         return mean + first + torch.randn((*shape, gap.numel()), dtype=dtype, device=x.device) * gap.clamp_min(0.0).sqrt()
 
-    def _predict(self, trace, observed_values, inputs, n_samples, observation_noise=None):
-        return _sparse_gp_predictive(self, trace, observed_values, inputs, n_samples, observation_noise)
+    def _predict(self, trace, observed_values, inputs, n_samples, observation_noise=None, return_moments=False):
+        return _sparse_gp_predictive(
+            self, trace, observed_values, inputs, n_samples, observation_noise, return_moments=return_moments
+        )
 
 
 def _draw_count(trace):
@@ -1643,6 +1652,7 @@ def _exact_gp_predictive(
     inputs,
     n_samples=1,
     observation_noise=None,
+    return_moments=False,
 ):
     """Sample exact-GP predictions conditional on observed training values.
 
@@ -1663,19 +1673,22 @@ def _exact_gp_predictive(
     trace, and with ``n_outputs = R`` the observations have shape ``(R, N)``
     and the result ``(n_parameter_draws, n_samples, R, n_new)``. A given
     ``observation_noise`` variance (a scalar or one value per new input) is
-    added to the diagonal to predict noisy observations. The returned tensor
-    has shape ``(n_parameter_draws, n_samples, n_new)``.
+    added to the diagonal to predict noisy observations. When
+    ``return_moments=True``, returns ``(means, covariances)`` stacked across
+    parameter draws instead of sampling.
     """
     if not isinstance(gp, ExactGP):
         raise TypeError("gp must be an ExactGP distribution returned by BayesianDLL.GP.ExactGP.")
     if not hasattr(trace, "__getitem__") or not hasattr(trace, "keys"):
         raise TypeError("trace must be a mapping-like sampling result.")
-    if n_samples < 1:
+    if not return_moments and n_samples < 1:
         raise ValueError("n_samples must be at least 1.")
-    return gp._predict(trace, observed_values, inputs, n_samples, observation_noise)
+    return gp._predict(trace, observed_values, inputs, n_samples, observation_noise, return_moments=return_moments)
 
 
-def _dense_exact_gp_predictive(gp, trace, observed_values, inputs, n_samples=1, observation_noise=None):
+def _dense_exact_gp_predictive(
+    gp, trace, observed_values, inputs, n_samples=1, observation_noise=None, return_moments=False
+):
     """:func:`_exact_gp_predictive` for an ExactGP without inducing points."""
     training_values = gp._training_input_value()
     new_values = _as_tensor(_input_value(inputs))
@@ -1710,6 +1723,8 @@ def _dense_exact_gp_predictive(gp, trace, observed_values, inputs, n_samples=1, 
     training_draws = _draws_of(trace, gp.inputs, n_draws, dtype, device) if _is_learnable(gp.inputs) else None
 
     outputs = []
+    means_out = []
+    covs_out = []
     for draw_index in range(n_draws):
         kernel_values = _draw(parameter_draws, draw_index)
         mean_values = _draw(mean_draws, draw_index)
@@ -1747,17 +1762,25 @@ def _dense_exact_gp_predictive(gp, trace, observed_values, inputs, n_samples=1, 
         if extra is not None:
             predictive_covariance = predictive_covariance + torch.diag_embed(extra)
         predictive_covariance = (predictive_covariance + predictive_covariance.transpose(-2, -1)) / 2
-        prediction_factor = stable_cholesky(predictive_covariance, jitter=gp.jitter)
-        outputs.append(
-            predictive_mean
-            + torch.randn((n_samples, n_new), dtype=dtype, device=device)
-            @ prediction_factor.transpose(-2, -1)
-        )
+        if return_moments:
+            means_out.append(predictive_mean)
+            covs_out.append(predictive_covariance)
+        else:
+            prediction_factor = stable_cholesky(predictive_covariance, jitter=gp.jitter)
+            outputs.append(
+                predictive_mean
+                + torch.randn((n_samples, n_new), dtype=dtype, device=device)
+                @ prediction_factor.transpose(-2, -1)
+            )
 
+    if return_moments:
+        return torch.stack(means_out), torch.stack(covs_out)
     return torch.stack(outputs)
 
 
-def _sparse_gp_predictive(gp, trace, observed_values, inputs, n_samples=1, observation_noise=None):
+def _sparse_gp_predictive(
+    gp, trace, observed_values, inputs, n_samples=1, observation_noise=None, return_moments=False
+):
     r""":func:`_exact_gp_predictive` for an ExactGP with inducing points.
 
     For every hyperparameter draw in ``trace`` the inducing-point posterior
@@ -1818,6 +1841,8 @@ def _sparse_gp_predictive(gp, trace, observed_values, inputs, n_samples=1, obser
     training_draws = _draws_of(trace, gp.inputs, n_draws, dtype, device) if _is_learnable(gp.inputs) else None
 
     outputs_list = []
+    means_out = []
+    covs_out = []
     for draw_index in range(n_draws):
         kernel_values = _draw(parameter_draws, draw_index)
         mean_values = _draw(mean_draws, draw_index)
@@ -1859,12 +1884,19 @@ def _sparse_gp_predictive(gp, trace, observed_values, inputs, n_samples=1, obser
         if extra is not None:
             predictive_covariance = predictive_covariance + torch.diag_embed(extra)
         predictive_covariance = (predictive_covariance + predictive_covariance.transpose(-2, -1)) / 2
-        prediction_factor = stable_cholesky(predictive_covariance, jitter=gp.jitter)
-        prediction_factor = prediction_factor.expand(outputs, n_new, n_new)
-        noise_draw = torch.randn((n_samples, outputs, n_new), dtype=dtype, device=device)
-        draws = predictive_mean + (prediction_factor @ noise_draw.unsqueeze(-1)).squeeze(-1)
-        outputs_list.append(draws if gp.n_outputs is not None else draws[:, 0])
+        if return_moments:
+            cov_expanded = predictive_covariance.expand(outputs, n_new, n_new)
+            means_out.append(predictive_mean if gp.n_outputs is not None else predictive_mean[0])
+            covs_out.append(cov_expanded if gp.n_outputs is not None else cov_expanded[0])
+        else:
+            prediction_factor = stable_cholesky(predictive_covariance, jitter=gp.jitter)
+            prediction_factor = prediction_factor.expand(outputs, n_new, n_new)
+            noise_draw = torch.randn((n_samples, outputs, n_new), dtype=dtype, device=device)
+            draws = predictive_mean + (prediction_factor @ noise_draw.unsqueeze(-1)).squeeze(-1)
+            outputs_list.append(draws if gp.n_outputs is not None else draws[:, 0])
 
+    if return_moments:
+        return torch.stack(means_out), torch.stack(covs_out)
     return torch.stack(outputs_list)
 
 

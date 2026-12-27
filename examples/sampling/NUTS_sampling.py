@@ -24,7 +24,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from BayesianDLL import Model, RandomParameter, sample
+from BayesianDLL import Model, RandomParameter
+from BayesianDLL.Samplers import sample
 from BayesianDLL.Distributions import Beta, Dirichlet, Exponential, HalfCauchy, InvGamma, Mixture, Normal, Uniform
 from BayesianDLL.Evaluation import effective_sample_size, gelman_rubin
 

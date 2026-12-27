@@ -36,12 +36,8 @@ Parameter Nodes
    :members:
    :show-inheritance:
 
-.. autoclass:: VariationalParameter
-   :members:
-   :show-inheritance:
-
-Inference and Model Operations
-------------------------------
+Model Operations
+----------------
 
 .. currentmodule:: BayesianDLL
 
@@ -52,43 +48,6 @@ Inference and Model Operations
 .. autofunction:: predict
 
 .. autofunction:: point_trace
-
-.. autofunction:: prior_predictive
-   :no-index:
-
-.. autofunction:: posterior_predictive
-   :no-index:
-
-.. autofunction:: sample
-   :no-index:
-
-.. autofunction:: sample_smc
-   :no-index:
-
-.. autofunction:: find_map
-   :no-index:
-
-.. autoclass:: MAPResult
-   :members:
-   :show-inheritance:
-   :no-index:
-
-.. autofunction:: laplace
-   :no-index:
-
-.. autofunction:: bbvi
-   :no-index:
-
-.. autofunction:: elbo
-   :no-index:
-
-.. autofunction:: em
-   :no-index:
-
-.. autoclass:: EMResult
-   :members:
-   :show-inheritance:
-   :no-index:
 
 Packages
 --------

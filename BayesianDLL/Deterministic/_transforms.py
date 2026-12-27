@@ -283,84 +283,27 @@ class Linear(DeterministicParameter):
             grads[self.intercept.name] = g
         return grads
 
-
-class Exp(DeterministicParameter):
-    r"""Elementwise exponential node :math:`y = \exp(x)`.
-
-    Parameters
-    ----------
-    name : str
-        Node name.
-    input : RandomParameter or DeterministicParameter or Data
-        Named input node.
-    """
-
-    def __init__(self, name, input, dims=None):
-        _require_named(input, "input")
-
-        def forward(value):
-            return torch.exp(value)
-
-        def derivative(value):
-            return {input.name: torch.exp(value)}
-
-        def vjp(cotangent, value):
-            return {input.name: cotangent * derivative(value)[input.name]}
-
-        super().__init__(name, forward, derivative, [input], vjp_func=vjp, dims=dims)
-        self.input = input
+    @property
+    def constrained_value(self):
+        if self._value_override is not None:
+            return self._value_override
+        model = self.owner_model
+        if model is not None and model.n_chains is not None and self.name in model._batched_nodes:
+            return super().constrained_value
+        fcache = getattr(model, "_forward_cache", None) if model is not None else None
+        if fcache is not None and self.name in fcache:
+            return fcache[self.name]
+        inputs = [self._get_constrained_value(inp) for inp in self.inputs]
+        key = tuple(id(v) for v in inputs)
+        cache = getattr(self, "_unbatched_cache", None)
+        if cache is not None and cache[0] == key:
+            out = cache[2]
+        else:
+            out = self.forward_func(*inputs)
+            self._unbatched_cache = (key, inputs, out)
+        if fcache is not None:
+            fcache[self.name] = out
+        return out
 
 
-class Log(DeterministicParameter):
-    r"""Elementwise natural logarithm node :math:`y = \ln(x)`.
-
-    Parameters
-    ----------
-    name : str
-        Node name.
-    input : RandomParameter or DeterministicParameter or Data
-        Named input node with strictly positive values.
-    """
-
-    def __init__(self, name, input, dims=None):
-        _require_named(input, "input")
-
-        def forward(value):
-            return torch.log(value)
-
-        def derivative(value):
-            return {input.name: value.reciprocal()}
-
-        def vjp(cotangent, value):
-            return {input.name: cotangent * derivative(value)[input.name]}
-
-        super().__init__(name, forward, derivative, [input], vjp_func=vjp, dims=dims)
-        self.input = input
-
-
-class Sigmoid(DeterministicParameter):
-    r"""Elementwise sigmoid (logistic) node :math:`y = \frac{1}{1 + e^{-x}}`.
-
-    Parameters
-    ----------
-    name : str
-        Node name.
-    input : RandomParameter or DeterministicParameter or Data
-        Named input node.
-    """
-
-    def __init__(self, name, input, dims=None):
-        _require_named(input, "input")
-
-        def forward(value):
-            return torch.sigmoid(value)
-
-        def derivative(value):
-            probability = torch.sigmoid(value)
-            return {input.name: probability * (1 - probability)}
-
-        def vjp(cotangent, value):
-            return {input.name: cotangent * derivative(value)[input.name]}
-
-        super().__init__(name, forward, derivative, [input], vjp_func=vjp, dims=dims)
-        self.input = input
+from ._blocks import Exp, Log, Sigmoid  # noqa: E402, F401

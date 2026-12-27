@@ -8,17 +8,8 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from BayesianDLL import (
-    Data,
-    DeterministicParameter,
-    Group,
-    Guide,
-    Model,
-    ObservedParameter,
-    RandomParameter,
-    VariationalParameter,
-    plate,
-)
+from BayesianDLL import Data, DeterministicParameter, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Variational import Group, Guide, VariationalParameter
 from BayesianDLL.Deterministic import (
     GELU,
     LayerNorm,

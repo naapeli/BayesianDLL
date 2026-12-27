@@ -22,7 +22,8 @@ probability mass or density across all five distributions.
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Model, RandomParameter, sample
+from BayesianDLL import Model, RandomParameter
+from BayesianDLL.Samplers import sample
 from BayesianDLL.Distributions import Bernoulli, Beta, Binomial, Exponential, Poisson
 from BayesianDLL.Evaluation import effective_sample_size, gelman_rubin
 

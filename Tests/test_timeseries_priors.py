@@ -271,7 +271,7 @@ def test_batched_models_equal_chain_by_chain_and_finite_differences(name):
 
 
 def _posterior(model, n=120, warmup=100, chains=2, seed=5):
-    from BayesianDLL import sample
+    from BayesianDLL.Samplers import sample
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return sample(n, warmup, n_chains=chains, model=model, progress_bar=False, seed=seed, chain_method="vectorized")
@@ -323,7 +323,7 @@ def test_latent_random_walk_prior_gives_the_conjugate_posterior_mean():
 
 
 def test_time_series_priors_support_prior_and_posterior_predictive():
-    from BayesianDLL import prior_predictive
+    from BayesianDLL.Samplers import prior_predictive
     with Model() as model:
         sigma = RandomParameter("sigma", HalfNormal(1.0))
         phi = RandomParameter("phi", Uniform(-0.8, 0.8), shape=1)

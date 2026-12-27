@@ -1,0 +1,223 @@
+"""Tests for DAG forward memoization, unified Exp/Log/Sigmoid blocks, new math blocks, Index 0-D, and model.evaluate."""
+
+import pytest
+import torch
+
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Deterministic import Clamp, Cos, Exp, Log, LogSoftmax, Mean, SiLU, Sigmoid, Sin
+from BayesianDLL.Distributions import Normal
+from BayesianDLL.Samplers import sample
+from BayesianDLL.Variational import Group, Guide, VariationalParameter, bbvi, find_map
+
+
+torch.set_default_dtype(torch.float64)
+
+
+def test_forward_memoization_evaluates_diamond_dag_once():
+    """A shared deterministic node feeding multiple branches is evaluated once inside _cached_forward."""
+    eval_counts = {"h": 0}
+
+    class CountingSin(Sin):
+        def _compute(self, values):
+            eval_counts["h"] += 1
+            return super()._compute(values)
+
+    with Model() as model:
+        x = RandomParameter("x", Normal(0.0, 1.0), shape=(4,))
+        h = CountingSin("h", x)
+        # Multiple branches depend on h (diamond DAG)
+        a = Exp("a", h)
+        b = Cos("b", h)
+        c = a + b + h * 2.0
+        ObservedParameter("y", Normal(c, 0.5), torch.zeros(4))
+
+    eval_counts["h"] = 0
+    _ = model.model_log_prob()
+    assert eval_counts["h"] == 1
+
+    # Also verify exact gradients match PyTorch autograd on the diamond DAG
+    x_t = x.constrained_value.detach().clone().requires_grad_(True)
+    h_t = torch.sin(x_t)
+    c_t = torch.exp(h_t) + torch.cos(h_t) + 2.0 * h_t
+    ref_lp = (
+        torch.distributions.Normal(0.0, 1.0).log_prob(x_t).sum()
+        + torch.distributions.Normal(c_t, 0.5).log_prob(torch.zeros(4)).sum()
+    )
+    (ref_grad,) = torch.autograd.grad(ref_lp, x_t)
+    our_grad = model.joint_grad_log_prob()["x"]
+    torch.testing.assert_close(our_grad, ref_grad, atol=1e-10, rtol=1e-10)
+
+
+def test_exp_log_sigmoid_accept_variational_parameters_in_guide():
+    torch.manual_seed(0)
+    y = torch.randn(20) + 1.5
+    with Model() as model:
+        mu = RandomParameter("mu", Normal(0.0, 3.0))
+        with plate("obs", len(y)):
+            ObservedParameter("y", Normal(mu, 1.0), y)
+
+    with Guide(model) as guide:
+        loc_vp = VariationalParameter("loc_vp", torch.zeros(1))
+        raw_sd = VariationalParameter("raw_sd", torch.tensor([-0.3]))
+        sd = Exp("sd", raw_sd)
+        loc_shift = Sigmoid("shift", VariationalParameter("raw_shift", torch.zeros(1)))
+        loc_log = Log("log_pos", Exp("pos", loc_vp))
+        RandomParameter("mu", Normal(loc_log + loc_shift, sd))
+
+    history = bbvi(model, guide, n_samples=2, epochs=40, lr=0.05, verbose=False)
+    assert len(history) == 40
+    assert torch.isfinite(torch.tensor(history)).all()
+
+
+def test_new_math_blocks_grads_match_autograd_and_batched():
+    torch.manual_seed(0)
+    with Model() as model:
+        x = RandomParameter("x", Normal(0.0, 1.0), shape=(3, 4), initial_value=torch.randn(3, 4) * 0.5)
+        s = Sin("s", x)
+        c = Cos("c", x)
+        cl = Clamp("cl", s + c, min=-0.8, max=0.8)
+        ls = LogSoftmax("ls", cl, dim=-1)
+        m = Mean("m", ls, dim=-1)
+        ObservedParameter("y", Normal(m, 0.5), torch.zeros(3))
+
+    x_t = x.constrained_value.detach().clone().requires_grad_(True)
+    cl_t = torch.clamp(torch.sin(x_t) + torch.cos(x_t), min=-0.8, max=0.8)
+    m_t = torch.nn.functional.log_softmax(cl_t, dim=-1).mean(dim=-1)
+    ref_lp = (
+        torch.distributions.Normal(0.0, 1.0).log_prob(x_t).sum()
+        + torch.distributions.Normal(m_t, 0.5).log_prob(torch.zeros(3)).sum()
+    )
+    (ref_grad,) = torch.autograd.grad(ref_lp, x_t)
+    torch.testing.assert_close(model.model_log_prob(), ref_lp.detach(), atol=1e-10, rtol=1e-10)
+    torch.testing.assert_close(model.joint_grad_log_prob()["x"], ref_grad, atol=1e-10, rtol=1e-10)
+
+    # Batched evaluation parity
+    x_batch = torch.randn(3, 3, 4) * 0.4
+    with model.batched(3, values={"x": x_batch}):
+        batched_lp = model.model_log_prob()
+        batched_g = model.joint_grad_log_prob()["x"]
+    for i in range(3):
+        with model.temporarily_set("x", x_batch[i]):
+            torch.testing.assert_close(batched_lp[i], model.model_log_prob(), atol=1e-10, rtol=1e-10)
+            torch.testing.assert_close(batched_g[i], model.joint_grad_log_prob()["x"], atol=1e-10, rtol=1e-10)
+
+
+def test_index_scalar_zero_dim_forward_and_grad():
+    with Model() as model:
+        v = RandomParameter("v", Normal(0.0, 1.0), shape=(3,), initial_value=torch.tensor([0.5, -0.2, 1.1]))
+        first = v[0]
+        ObservedParameter("y", Normal(first, 0.5), torch.tensor(0.3))
+
+    assert first.constrained_value.shape == ()
+    torch.testing.assert_close(first.constrained_value, torch.tensor(0.5))
+    v_t = v.constrained_value.detach().clone().requires_grad_(True)
+    ref_lp = (
+        torch.distributions.Normal(0.0, 1.0).log_prob(v_t).sum()
+        + torch.distributions.Normal(v_t[0], 0.5).log_prob(torch.tensor(0.3))
+    )
+    (ref_grad,) = torch.autograd.grad(ref_lp, v_t)
+    torch.testing.assert_close(model.joint_grad_log_prob()["v"], ref_grad, atol=1e-10, rtol=1e-10)
+
+
+def test_model_evaluate_point_trace_and_data_override():
+    torch.manual_seed(0)
+    X_train = torch.linspace(-2.0, 2.0, 20).unsqueeze(-1)
+    y_train = 0.5 + 1.5 * X_train.squeeze(-1) + 0.1 * torch.randn(20)
+
+    with Model() as model:
+        x_in = Data("x_in", X_train, event_ndim=1)
+        W = RandomParameter("W", Normal(0.0, 2.0), shape=(1, 4), initial_value=0.3 * torch.randn(1, 4))
+        b = RandomParameter("b", Normal(0.0, 2.0), shape=(4,), initial_value=torch.zeros(4))
+        w_out = RandomParameter("w_out", Normal(0.0, 2.0), shape=(4,), initial_value=0.2 * torch.randn(4))
+        h = SiLU("h", x_in @ W + b)
+        f = h @ w_out
+        with plate("obs", x_in):
+            ObservedParameter("y", Normal(f, 0.2), y_train)
+
+    map_res = find_map(model, lr=0.05, epochs=40, verbose=False)
+    X_test = torch.linspace(-3.0, 3.0, 15).unsqueeze(-1)
+
+    # 1. Single node with MAPResult + temporary Data override (original Data untouched!)
+    f_map = model.evaluate(f, map_res, data={x_in: X_test})
+    assert f_map.shape == (15,)
+    torch.testing.assert_close(x_in.value, X_train)
+    ref_f = torch.nn.functional.silu(X_test @ map_res["W"] + map_res["b"]) @ map_res["w_out"]
+    torch.testing.assert_close(f_map, ref_f, atol=1e-10, rtol=1e-10)
+
+    # 2. Multi-node evaluation on a Guide trace + subsampling n_samples
+    guide = Guide(model, default_family="mean_field", init_scale=0.05)
+    draws = guide.sample(12, n_chains=2)
+    out = model.evaluate(["h", f], draws, data={"x_in": X_test})
+    assert out["h"].shape == (2, 12, 15, 4)
+    assert out[f.name].shape == (2, 12, 15)
+
+    sub = model.evaluate(f, draws, data={"x_in": X_test}, n_samples=5)
+    assert sub.shape == (5, 15)
+
+    # 3. Mixing trace-shaped weights with a point-shaped parameter override
+    mixed = model.evaluate(f, {"W": draws["W"], "b": draws["b"], "w_out": map_res["w_out"]}, data={"x_in": X_test})
+    assert mixed.shape == (2, 12, 15)
+    torch.testing.assert_close(x_in.value, X_train)
+
+
+def test_exact_gp_predictive_return_moments_dense_and_sparse():
+    from BayesianDLL.GP import ConstantMean, ExactGP, RBF
+    from BayesianDLL.GP._process import stable_cholesky
+
+    torch.manual_seed(0)
+    x_train = torch.linspace(0.0, 1.0, 14, dtype=torch.float64)
+    y_train = torch.sin(4.0 * x_train) + 0.05 * torch.randn(14, dtype=torch.float64)
+    x_test = torch.linspace(-0.1, 1.1, 10, dtype=torch.float64)
+
+    # 1. Dense ExactGP: exact Cholesky reference parity + observation_noise
+    with Model() as dense_model:
+        x_in = Data("x_in", x_train)
+        ls = Exp("ls", RandomParameter("log_ls", Normal(-1.0, 0.5), initial_value=torch.tensor([-1.0], dtype=torch.float64)))
+        var = Exp("var", RandomParameter("log_var", Normal(0.0, 0.5), initial_value=torch.tensor([0.0], dtype=torch.float64)))
+        c = RandomParameter("c", Normal(0.0, 1.0), initial_value=torch.tensor([0.2], dtype=torch.float64))
+        gp = ExactGP("gp", x_in, RBF(ls, var), noise_variance=0.04, mean=ConstantMean(c))
+        ObservedParameter("y", gp, y_train)
+
+    means, covs = gp.predictive(None, y_train, x_test, return_moments=True)
+    assert means.shape == (1, 10)
+    assert covs.shape == (1, 10, 10)
+    torch.testing.assert_close(covs[0], covs[0].T, atol=1e-12, rtol=1e-12)
+
+    # Verify against closed-form Gaussian GP equations
+    k = RBF(ls.constrained_value, var.constrained_value)
+    K_xx = k(x_train, x_train) + 0.04 * torch.eye(14, dtype=torch.float64)
+    K_xs = k(x_train, x_test)
+    K_ss = k(x_test, x_test)
+    L = stable_cholesky(K_xx, jitter=gp.jitter)
+    ref_mean = c.constrained_value + K_xs.T @ torch.cholesky_solve((y_train - c.constrained_value).unsqueeze(-1), L).squeeze(-1)
+    ref_cov = K_ss - K_xs.T @ torch.cholesky_solve(K_xs, L)
+    torch.testing.assert_close(means[0], ref_mean, atol=1e-10, rtol=1e-10)
+    torch.testing.assert_close(covs[0], ref_cov, atol=1e-10, rtol=1e-10)
+
+    # Extra observation_noise adds cleanly to diagonal
+    means_n, covs_n = gp.predictive(None, y_train, x_test, observation_noise=0.25, return_moments=True)
+    torch.testing.assert_close(means_n, means, atol=1e-12, rtol=1e-12)
+    torch.testing.assert_close(covs_n[0], covs[0] + 0.25 * torch.eye(10, dtype=torch.float64), atol=1e-12, rtol=1e-12)
+
+    # 2. Sparse ExactGP (single-output and multi-output)
+    z_ind = torch.linspace(0.0, 1.0, 6, dtype=torch.float64)
+    with Model() as sparse_model:
+        sx = Data("sx", x_train)
+        sgp = ExactGP("sgp", sx, RBF(0.3, 1.0), noise_variance=0.04, inducing_points=z_ind, method="vfe")
+        ObservedParameter("y", sgp, y_train)
+    s_means, s_covs = sgp.predictive(None, y_train, x_test, return_moments=True)
+    assert s_means.shape == (1, 10)
+    assert s_covs.shape == (1, 10, 10)
+    # Match empirical moments of draws
+    s_draws = sgp.predictive(None, y_train, x_test, n_samples=4000)[0]
+    torch.testing.assert_close(s_draws.mean(0), s_means[0], atol=0.05, rtol=0.05)
+
+    y_multi = torch.stack([y_train, -y_train], dim=0)
+    with Model() as multi_model:
+        mx = Data("mx", x_train)
+        mgp = ExactGP("mgp", mx, RBF(0.3, 1.0), noise_variance=0.04, inducing_points=z_ind, method="vfe", n_outputs=2)
+        ObservedParameter("y", mgp, y_multi)
+    m_means, m_covs = mgp.predictive(None, y_multi, x_test, return_moments=True)
+    assert m_means.shape == (1, 2, 10)
+    assert m_covs.shape == (1, 2, 10, 10)
+    torch.testing.assert_close(m_means[0, 0], -m_means[0, 1], atol=1e-10, rtol=1e-10)

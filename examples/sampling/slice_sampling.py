@@ -26,7 +26,8 @@ density over the data, and the joint posterior of the last model.
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Model, ObservedParameter, RandomParameter, plate, sample
+from BayesianDLL import Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Samplers import sample
 from BayesianDLL.Distributions import Beta, Exponential, Gamma, HalfNormal, Normal
 
 

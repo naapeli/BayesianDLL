@@ -35,15 +35,8 @@ import math
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import (
-    Data,
-    Guide,
-    Model,
-    ObservedParameter,
-    RandomParameter,
-    bbvi,
-    plate,
-)
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Variational import Guide, bbvi
 from BayesianDLL.Deterministic import Concat, SiLU
 from BayesianDLL.Distributions import Normal
 

@@ -17,7 +17,8 @@ dense-metric NUTS run serves as the reference posterior.
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Variational import Guide
 from BayesianDLL.Distributions import HalfNormal, Normal
 from BayesianDLL.Evaluation import check_diagnostics
 from BayesianDLL.Variational import bbvi

@@ -285,7 +285,7 @@ def test_batched_models_equal_chain_by_chain_and_finite_differences(name):
 
 
 def _posterior(model, n=60, warmup=60, chains=2, seed=5):
-    from BayesianDLL import sample
+    from BayesianDLL.Samplers import sample
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return sample(n, warmup, n_chains=chains, model=model, progress_bar=False, seed=seed, chain_method="vectorized")

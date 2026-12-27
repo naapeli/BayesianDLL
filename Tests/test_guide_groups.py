@@ -6,9 +6,8 @@ import math
 import pytest
 import torch
 
-from BayesianDLL import (
-    Data, DeterministicParameter, Group, Guide, Model, ObservedParameter, RandomParameter, VariationalParameter, plate,
-)
+from BayesianDLL import Data, DeterministicParameter, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Variational import Group, Guide, VariationalParameter
 from BayesianDLL.Distributions import (
     Bernoulli, Beta, Binomial, Categorical, Dirichlet, DiscreteUniform, Exponential, Gamma, Geometric, HalfNormal,
     InvGamma, Laplace, LogNormal, Mixture, MultivariateNormal, NegativeBinomial, Normal, Poisson, StudentT, Uniform,

@@ -2,17 +2,8 @@ import pytest
 import torch
 from types import SimpleNamespace
 
-from BayesianDLL import (
-    Data,
-    DeterministicParameter,
-    Guide,
-    Model,
-    ObservedParameter,
-    RandomParameter,
-    VariationalParameter,
-    condition,
-    plate,
-)
+from BayesianDLL import Data, DeterministicParameter, Model, ObservedParameter, RandomParameter, condition, plate
+from BayesianDLL.Variational import Guide, VariationalParameter
 from BayesianDLL.Deterministic import Exp
 from BayesianDLL.Distributions import Exponential, Normal, Uniform
 from BayesianDLL.GP._process import _gp_predictive as gp_predictive
