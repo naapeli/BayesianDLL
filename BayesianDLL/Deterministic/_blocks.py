@@ -127,12 +127,49 @@ class _Block(DeterministicParameter):
                 values.append(torch.as_tensor(value, dtype=dtype, device=device))
         return values
 
+    def _cache_key(self, node_values):
+        if self.variational_parameters:
+            vp_values = tuple(vp.value for vp in self.variational_parameters.values())
+            return (tuple(id(v) for v in node_values), tuple(id(v) for v in vp_values)), vp_values
+        return (tuple(id(v) for v in node_values), ()), ()
+
+    @property
+    def constrained_value(self):
+        if self._value_override is not None:
+            return self._value_override
+        model = self.owner_model
+        if model is not None and model.n_chains is not None and self.name in model._batched_nodes:
+            return super().constrained_value
+        fcache = getattr(model, "_forward_cache", None) if model is not None else None
+        if fcache is not None and self.name in fcache:
+            return fcache[self.name]
+        node_values = [self._get_constrained_value(inp) for inp in self.inputs]
+        key, vp_values = self._cache_key(node_values)
+        cache = getattr(self, "_unbatched_cache", None)
+        if cache is not None and cache[0] == key:
+            out = cache[3]
+        else:
+            out = self._compute(self._values(node_values))
+            self._unbatched_cache = (key, node_values, vp_values, out)
+        if fcache is not None:
+            fcache[self.name] = out
+        return out
+
+    def _cached_out(self, node_values, values):
+        key, vp_values = self._cache_key(node_values)
+        cache = getattr(self, "_unbatched_cache", None)
+        if cache is not None and cache[0] == key:
+            return cache[3]
+        out = self._compute(values)
+        self._unbatched_cache = (key, list(node_values), vp_values, out)
+        return out
+
     def _forward_from_nodes(self, *node_values):
-        return self._compute(self._values(node_values))
+        return self._cached_out(node_values, self._values(node_values))
 
     def _vjp_from_nodes(self, cotangent, *node_values):
         values = self._values(node_values)
-        out = self._compute(values)
+        out = self._cached_out(node_values, values)
         grads = self._arg_grads(cotangent, values, out, self._needs)
         result = {}
         for arg, need, value, grad in zip(self._args, self._needs, values, grads):
@@ -146,8 +183,9 @@ class _Block(DeterministicParameter):
         """Gradients ``{name: cotangent^T J}`` w.r.t. the VariationalParameter arguments at the current inputs."""
         if not self.variational_parameters:
             return {}
-        values = self._values(self.input_values())
-        out = self._compute(values)
+        node_values = self.input_values()
+        values = self._values(node_values)
+        out = self._cached_out(node_values, values)
         grads = self._arg_grads(cotangent, values, out, self._vp_needs)
         result = {}
         for arg, need, grad in zip(self._args, self._vp_needs, grads):
@@ -467,6 +505,165 @@ class Softplus(_ElementwiseBlock):
         return [torch.sigmoid(values[0]) if needs[0] else None]
 
 
+class Exp(_ElementwiseBlock):
+    r"""Elementwise exponential node :math:`y = \exp(x)`.
+
+    Parameters
+    ----------
+    name : str
+        Node name.
+    x : Parameter or VariationalParameter or Data or torch.Tensor
+        Input value.
+    dims : str or sequence of str, optional
+        Named dimensions for the output.
+    """
+
+    def __init__(self, name, x, dims=None):
+        self.input = x
+        super().__init__(name, [x], dims=dims)
+
+    def _compute(self, values):
+        return torch.exp(values[0])
+
+    def _local(self, values, out, needs):
+        return [out if needs[0] else None]
+
+
+class Log(_ElementwiseBlock):
+    r"""Elementwise natural logarithm node :math:`y = \ln(x)`.
+
+    Parameters
+    ----------
+    name : str
+        Node name.
+    x : Parameter or VariationalParameter or Data or torch.Tensor
+        Strictly positive input value.
+    dims : str or sequence of str, optional
+        Named dimensions for the output.
+    """
+
+    def __init__(self, name, x, dims=None):
+        self.input = x
+        super().__init__(name, [x], dims=dims)
+
+    def _compute(self, values):
+        return torch.log(values[0])
+
+    def _local(self, values, out, needs):
+        return [values[0].reciprocal() if needs[0] else None]
+
+
+class Sigmoid(_ElementwiseBlock):
+    r"""Elementwise sigmoid (logistic) node :math:`y = \frac{1}{1 + e^{-x}}`.
+
+    Parameters
+    ----------
+    name : str
+        Node name.
+    x : Parameter or VariationalParameter or Data or torch.Tensor
+        Input value.
+    dims : str or sequence of str, optional
+        Named dimensions for the output.
+    """
+
+    def __init__(self, name, x, dims=None):
+        self.input = x
+        super().__init__(name, [x], dims=dims)
+
+    def _compute(self, values):
+        return torch.sigmoid(values[0])
+
+    def _local(self, values, out, needs):
+        return [out * (1 - out) if needs[0] else None]
+
+
+class Sin(_ElementwiseBlock):
+    r"""Elementwise sine node :math:`y = \sin(x)`.
+
+    Parameters
+    ----------
+    name : str
+        Node name.
+    x : Parameter or VariationalParameter or Data or torch.Tensor
+        Input value (in radians).
+    dims : str or sequence of str, optional
+        Named dimensions for the output.
+    """
+
+    def __init__(self, name, x, dims=None):
+        super().__init__(name, [x], dims=dims)
+
+    def _compute(self, values):
+        return torch.sin(values[0])
+
+    def _local(self, values, out, needs):
+        return [torch.cos(values[0]) if needs[0] else None]
+
+
+class Cos(_ElementwiseBlock):
+    r"""Elementwise cosine node :math:`y = \cos(x)`.
+
+    Parameters
+    ----------
+    name : str
+        Node name.
+    x : Parameter or VariationalParameter or Data or torch.Tensor
+        Input value (in radians).
+    dims : str or sequence of str, optional
+        Named dimensions for the output.
+    """
+
+    def __init__(self, name, x, dims=None):
+        super().__init__(name, [x], dims=dims)
+
+    def _compute(self, values):
+        return torch.cos(values[0])
+
+    def _local(self, values, out, needs):
+        return [-torch.sin(values[0]) if needs[0] else None]
+
+
+class Clamp(_ElementwiseBlock):
+    r"""Elementwise clamping node :math:`y = \mathrm{clamp}(x, \text{min}, \text{max})`.
+
+    Parameters
+    ----------
+    name : str
+        Node name.
+    x : Parameter or VariationalParameter or Data or torch.Tensor
+        Input value.
+    min : float, optional
+        Lower bound (``None`` for no lower bound).
+    max : float, optional
+        Upper bound (``None`` for no upper bound).
+    dims : str or sequence of str, optional
+        Named dimensions for the output.
+    """
+
+    def __init__(self, name, x, min=None, max=None, dims=None):
+        if min is None and max is None:
+            raise ValueError("Clamp requires at least one of min or max.")
+        if min is not None and max is not None and float(min) > float(max):
+            raise ValueError(f"Clamp min ({min}) must be <= max ({max}).")
+        self.min = None if min is None else float(min)
+        self.max = None if max is None else float(max)
+        super().__init__(name, [x], dims=dims)
+
+    def _compute(self, values):
+        return torch.clamp(values[0], min=self.min, max=self.max)
+
+    def _local(self, values, out, needs):
+        if not needs[0]:
+            return [None]
+        x = values[0]
+        mask = torch.ones_like(x, dtype=torch.bool)
+        if self.min is not None:
+            mask = mask & (x >= self.min)
+        if self.max is not None:
+            mask = mask & (x <= self.max)
+        return [mask.to(dtype=out.dtype)]
+
+
 class Tanh(_ElementwiseBlock):
     r"""Elementwise hyperbolic tangent node :math:`y = \tanh(x)`.
 
@@ -528,6 +725,43 @@ class Softmax(_Block):
             return [None]
         dim = _negative_dim(self.dim, unbatched_ndims[0])
         return [out * (g - (g * out).sum(dim=dim, keepdim=True))]
+
+
+class LogSoftmax(_Block):
+    r"""Log-softmax node :math:`\log \mathrm{softmax}(\mathbf{x})_i = x_i - \log \sum_j e^{x_j}`.
+
+    Parameters
+    ----------
+    name : str
+        Node name.
+    x : Parameter or VariationalParameter or Data or torch.Tensor
+        Input tensor.
+    dim : int, default -1
+        Dimension along which log-softmax is computed.
+    dims : str or sequence of str, optional
+        Named dimensions for the output.
+    """
+
+    def __init__(self, name, x, dim=-1, dims=None):
+        self.dim = dim
+        super().__init__(name, [x], dims=dims)
+
+    def _compute(self, values):
+        return F.log_softmax(values[0], dim=self.dim)
+
+    def _arg_grads(self, g, values, out, needs):
+        if not needs[0]:
+            return [None]
+        return [g - torch.exp(out) * g.sum(dim=self.dim, keepdim=True)]
+
+    def _compute_batched(self, values, flags, unbatched_ndims):
+        return F.log_softmax(values[0], dim=_negative_dim(self.dim, unbatched_ndims[0]))
+
+    def _arg_grads_batched(self, g, values, out, needs, flags, unbatched_ndims):
+        if not needs[0]:
+            return [None]
+        dim = _negative_dim(self.dim, unbatched_ndims[0])
+        return [g - torch.exp(out) * g.sum(dim=dim, keepdim=True)]
 
 
 class ReLU(_ElementwiseBlock):
@@ -801,6 +1035,74 @@ class Sum(_Block):
             for d in sorted(d % x.ndim for d in dims):
                 g = g.unsqueeze(d)
         return [g.expand(x.shape)]
+
+
+class Mean(_Block):
+    r"""Mean reduction node over specified dimension(s).
+
+    Parameters
+    ----------
+    name : str
+        Node name.
+    x : Parameter or VariationalParameter or Data or torch.Tensor
+        Input tensor.
+    dim : int or tuple of int, optional
+        Dimension(s) to average over. If ``None``, averages over all elements.
+    keepdim : bool, default False
+        Whether the output tensor retains ``dim`` with size 1.
+    dims : str or sequence of str, optional
+        Named dimensions for the output.
+    """
+
+    def __init__(self, name, x, dim=None, keepdim=False, dims=None):
+        self.dim = dim
+        self.keepdim = keepdim
+        super().__init__(name, [x], dims=dims)
+
+    def _compute(self, values):
+        x = values[0]
+        if self.dim is None:
+            out = x.mean()
+            return out.reshape([1] * x.ndim) if self.keepdim else out
+        return x.mean(dim=self.dim, keepdim=self.keepdim)
+
+    def _arg_grads(self, g, values, out, needs):
+        if not needs[0]:
+            return [None]
+        x = values[0]
+        if self.dim is None:
+            count = max(x.numel(), 1)
+            return [(g.reshape(()).expand(x.shape) if g.numel() == 1 else g.expand(x.shape)) / count]
+        dims = (self.dim,) if isinstance(self.dim, int) else tuple(self.dim)
+        norm_dims = sorted(d % x.ndim for d in dims)
+        count = math.prod(x.shape[d] for d in norm_dims)
+        if not self.keepdim:
+            for d in norm_dims:
+                g = g.unsqueeze(d)
+        return [g.expand(x.shape) / count]
+
+    def _compute_batched(self, values, flags, unbatched_ndims):
+        x = values[0]
+        if self.dim is None:
+            out = x.reshape(x.shape[0], -1).mean(-1)
+            return out.reshape(x.shape[0], *([1] * unbatched_ndims[0])) if self.keepdim else out
+        return x.mean(dim=_negative_dim(self.dim, unbatched_ndims[0]), keepdim=self.keepdim)
+
+    def _arg_grads_batched(self, g, values, out, needs, flags, unbatched_ndims):
+        if not needs[0]:
+            return [None]
+        x = values[0]
+        if self.dim is None:
+            count = max(x.numel() // x.shape[0], 1)
+            return [g.reshape(x.shape[0], *([1] * (x.ndim - 1))).expand(x.shape) / count]
+        dims = _negative_dim(self.dim, unbatched_ndims[0])
+        dims = (dims,) if isinstance(dims, int) else tuple(dims)
+        norm_dims = sorted(d % x.ndim for d in dims)
+        count = math.prod(x.shape[d] for d in norm_dims)
+        if not self.keepdim:
+            for d in norm_dims:
+                g = g.unsqueeze(d)
+        return [g.expand(x.shape) / count]
 
 
 class Concat(_Block):
@@ -1244,7 +1546,7 @@ class Index(_Block):
         dim = self.dim % x.ndim
         pos_index = torch.where(index < 0, index + x.shape[dim], index)
         out = torch.index_select(x, dim, pos_index.reshape(-1))
-        return out.reshape(*x.shape[:dim], *index.shape, *x.shape[dim + 1:])
+        return out.reshape((*x.shape[:dim], *index.shape, *x.shape[dim + 1:]))
 
     def _arg_grads(self, g, values, out, needs):
         if self._is_subscript:

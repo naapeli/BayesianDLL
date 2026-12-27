@@ -7,15 +7,8 @@ import numpy as np
 import pytest
 import torch
 
-from BayesianDLL import (
-    Data,
-    DeterministicParameter,
-    Guide,
-    Model,
-    ObservedParameter,
-    RandomParameter,
-    plate,
-)
+from BayesianDLL import Data, DeterministicParameter, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Variational import Guide
 from BayesianDLL.Distributions import Bernoulli, Dirichlet, MultivariateNormal, Normal
 from BayesianDLL.Evaluation import summary
 from BayesianDLL.Evaluation.Graphics import (

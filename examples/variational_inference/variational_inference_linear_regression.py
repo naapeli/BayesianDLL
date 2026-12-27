@@ -32,7 +32,8 @@ and the fitted line with its 90% band and a 95% predictive band.
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, VariationalParameter, plate
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Variational import Guide, VariationalParameter
 from BayesianDLL.Deterministic import Exp
 from BayesianDLL.Distributions import HalfNormal, Normal
 from BayesianDLL.Distributions.Transforms import LogTransform

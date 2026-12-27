@@ -7,6 +7,10 @@ ELBO-based variational inference with automatic or custom guides.
 
 .. autofunction:: bbvi
 
+.. autoclass:: VariationalParameter
+   :members:
+   :show-inheritance:
+
 .. autoclass:: BaseGuide
    :members:
    :show-inheritance:

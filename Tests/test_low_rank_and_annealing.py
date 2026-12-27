@@ -5,7 +5,7 @@ import math
 import pytest
 import torch
 
-from BayesianDLL import Group, Guide
+from BayesianDLL.Variational import Group, Guide
 from BayesianDLL.Variational import bbvi, elbo
 from BayesianDLL.Variational import _ELBO
 

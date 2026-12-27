@@ -6,7 +6,8 @@ import warnings
 import pytest
 import torch
 
-from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate, sample, sample_smc
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Samplers import sample, sample_smc
 from BayesianDLL.Distributions import Bernoulli, ContinuousRange, DiscreteRange, Normal
 from BayesianDLL.Evaluation import gelman_rubin, summary
 from BayesianDLL.Samplers import NUTS, FiniteGibbs, Metropolis, SampleStats, SamplingResult

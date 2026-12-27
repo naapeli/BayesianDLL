@@ -36,7 +36,8 @@ import math
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Group, Guide, Model, RandomParameter, VariationalParameter, bbvi
+from BayesianDLL import Model, RandomParameter
+from BayesianDLL.Variational import Group, Guide, VariationalParameter, bbvi
 from BayesianDLL.Deterministic import Exp, SiLU
 from BayesianDLL.Distributions import Normal
 from BayesianDLL.Distributions.Transforms import LogTransform

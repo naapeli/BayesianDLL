@@ -3,22 +3,9 @@
 import pytest
 import torch
 
-from BayesianDLL import (
-    BaseGuide,
-    Data,
-    DeterministicParameter,
-    Guide,
-    LaplaceApproximation,
-    Model,
-    ObservedParameter,
-    RandomParameter,
-    bbvi,
-    elbo,
-    find_map,
-    laplace,
-    plate,
-    sample,
-)
+from BayesianDLL import Data, DeterministicParameter, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Samplers import sample
+from BayesianDLL.Variational import BaseGuide, Guide, LaplaceApproximation, bbvi, elbo, find_map, laplace
 from BayesianDLL.Deterministic import Exp, Linear, Tanh
 from BayesianDLL.Distributions import Bernoulli, Binomial, HalfNormal, MultivariateNormal, Normal, Poisson
 from BayesianDLL.Variational._ggn import GaussNewtonCurvature, NodeJacobians
@@ -398,10 +385,12 @@ def test_fitting_functions_import_and_model_method_parity():
     from BayesianDLL.Samplers import sample as sampler_sample
     from BayesianDLL.Variational import bbvi as var_bbvi, find_map as var_find_map, laplace as var_laplace
 
-    assert sample is sampler_sample is BayesianDLL.sample
-    assert find_map is var_find_map is BayesianDLL.find_map
-    assert laplace is var_laplace is BayesianDLL.laplace
-    assert bbvi is var_bbvi is BayesianDLL.bbvi
+    assert sample is sampler_sample
+    assert find_map is var_find_map
+    assert laplace is var_laplace
+    assert bbvi is var_bbvi
+    for subpkg_symbol in ("Linear", "sample", "find_map", "laplace", "bbvi", "Guide", "Group"):
+        assert not hasattr(BayesianDLL, subpkg_symbol)
 
     model, _, _ = _regression()
     res = model.find_map(epochs=5, lr=0.05, verbose=False)

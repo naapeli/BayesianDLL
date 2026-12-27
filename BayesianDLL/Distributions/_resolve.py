@@ -1,5 +1,5 @@
 import torch
-from .. import RandomParameter, DeterministicParameter, VariationalParameter, ObservedParameter
+from .._parameters import RandomParameter, DeterministicParameter, VariationalParameter, ObservedParameter
 from .._data import Data
 from .._batching import aligned
 

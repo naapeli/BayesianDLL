@@ -1,6 +1,7 @@
 Variational Inference
 =====================
 
-MAP estimation, Laplace approximations, and black-box variational inference
-(BBVI) with automatic and custom guides, compared against exact or NUTS
-posteriors.
+Black-box variational inference (``bbvi``), automatic and hand-written
+``Guide`` families (mean-field, low-rank, full-rank, grouped, structured, and
+normalizing-flow guides), minibatch subsampling, KL annealing, and variational
+Gaussian processes.

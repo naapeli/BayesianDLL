@@ -6,10 +6,8 @@ import math
 import pytest
 import torch
 
-from BayesianDLL import (
-    DeterministicParameter, Model, ObservedParameter, RandomParameter, plate,
-    posterior_predictive, prior_predictive,
-)
+from BayesianDLL import DeterministicParameter, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Samplers import posterior_predictive, prior_predictive
 from BayesianDLL.Distributions import Bernoulli, Beta, Exponential, HalfNormal, Normal, Poisson
 from BayesianDLL.Samplers import SamplingResult
 
@@ -218,7 +216,9 @@ def test_posterior_predictive_requires_trace():
 
 
 def test_map_result_and_predict():
-    from BayesianDLL import Data, MAPResult, Linear, predict
+    from BayesianDLL import Data, predict
+    from BayesianDLL.Deterministic import Linear
+    from BayesianDLL.Variational import MAPResult
     x_val = torch.linspace(-1.0, 1.0, 10)
     with Model() as model:
         x_data = Data("x", x_val)

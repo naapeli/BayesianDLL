@@ -25,7 +25,8 @@ import time
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, find_map
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter
+from BayesianDLL.Variational import find_map
 from BayesianDLL.Deterministic import Exp
 from BayesianDLL.Distributions import Normal
 from BayesianDLL.GP import RBF, ExactGP, KroneckerGP

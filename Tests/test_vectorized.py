@@ -396,7 +396,7 @@ def test_batched_enumerated_draws_have_per_chain_probabilities(factory):
 
 # ============================================================ vectorized sampling
 def vectorized(model, n_samples=150, warmup=120, n_chains=4, seed=11, **kwargs):
-    from BayesianDLL import sample
+    from BayesianDLL.Samplers import sample
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return sample(n_samples, warmup, n_chains=n_chains, model=model, progress_bar=False,
@@ -404,7 +404,7 @@ def vectorized(model, n_samples=150, warmup=120, n_chains=4, seed=11, **kwargs):
 
 
 def parallel(model, n_samples=100, warmup=100, n_chains=2, seed=11, **kwargs):
-    from BayesianDLL import sample
+    from BayesianDLL.Samplers import sample
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return sample(n_samples, warmup, n_chains=n_chains, model=model, progress_bar=False,
@@ -537,7 +537,7 @@ def test_vectorized_seeding_is_reproducible():
 
 
 def test_vectorized_explicit_blocks_and_default_chain_method():
-    from BayesianDLL import sample
+    from BayesianDLL.Samplers import sample
     model = normal_normal()
     result = vectorized(model, n_samples=30, warmup=30, n_chains=2, blocks=[["mu"], ["sigma"]])
     assert result.sample_stats.params == [["mu"], ["sigma"]]
@@ -548,7 +548,7 @@ def test_vectorized_explicit_blocks_and_default_chain_method():
 # ============================================================ SMC
 @pytest.mark.parametrize("kernel", ["metropolis", "nuts"])
 def test_batched_smc_matches_particle_by_particle_smc(kernel):
-    from BayesianDLL import sample_smc
+    from BayesianDLL.Samplers import sample_smc
     # Posterior N(1.6, 4/13) with log evidence of the conjugate model.
     y = torch.tensor([1.0, 2.0, 2.2])
     covariance = torch.eye(3) + 4.0 * torch.ones(3, 3)
@@ -564,7 +564,7 @@ def test_batched_smc_matches_particle_by_particle_smc(kernel):
 
 
 def test_batched_smc_with_a_model_evaluated_chain_by_chain():
-    from BayesianDLL import sample_smc
+    from BayesianDLL.Samplers import sample_smc
     result = sample_smc(exact_gp_model(), n_particles=20, seed=1, progress_bar=False)
     assert result["lengthscale"].shape == (1, 20, 1)
     assert torch.isfinite(torch.as_tensor(result.log_marginal_likelihood))

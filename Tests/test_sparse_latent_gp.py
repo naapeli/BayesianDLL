@@ -327,7 +327,7 @@ def test_predictive_conditional_variance_vanishes_at_the_inducing_inputs():
 
 
 def test_predictive_with_guide_samples():
-    from BayesianDLL import Guide
+    from BayesianDLL.Variational import Guide
     from BayesianDLL.Variational import bbvi
 
     model, f, x = _model("rbf", m=4)

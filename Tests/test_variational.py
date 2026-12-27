@@ -1,7 +1,8 @@
 import pytest
 import torch
 
-from BayesianDLL import Guide, Model, RandomParameter, VariationalParameter, find_map
+from BayesianDLL import Model, RandomParameter
+from BayesianDLL.Variational import Guide, VariationalParameter, find_map
 from BayesianDLL.Distributions import Normal
 from BayesianDLL.Variational import bbvi, elbo
 
@@ -231,7 +232,8 @@ def test_guide_must_cover_every_model_latent(normal_model):
 
 def test_bbvi_float32_variational_parameters_with_float64_model():
     """Python-number VariationalParameters are float32; the model is float64."""
-    from BayesianDLL import Guide, Model, RandomParameter, VariationalParameter
+    from BayesianDLL import Model, RandomParameter
+    from BayesianDLL.Variational import Guide, VariationalParameter
     from BayesianDLL.Distributions import Mixture, Normal
     from BayesianDLL.Variational import bbvi
 

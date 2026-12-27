@@ -1,3 +1,4 @@
+from .._parameters import VariationalParameter
 from ._MAP import find_map, MAPResult
 from ._ELBO import elbo
 from ._Variational import bbvi
@@ -8,6 +9,7 @@ from ._moments import GuideMoments
 from ._laplace import laplace, LaplaceApproximation
 
 __all__ = [
+    "VariationalParameter",
     "find_map",
     "MAPResult",
     "elbo",

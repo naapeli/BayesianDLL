@@ -13,7 +13,8 @@ import scipy.stats as st
 import torch
 import torch.distributions as td
 
-from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, sample
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter
+from BayesianDLL.Samplers import sample
 from BayesianDLL.Deterministic import Add, Linear
 from BayesianDLL.Distributions import (
     Censored, ContinuousSumToZero, Gumbel, HalfNormal, Horseshoe, LogLogistic,

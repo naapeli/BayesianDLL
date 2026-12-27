@@ -4,13 +4,8 @@ import math
 import pytest
 import torch
 
-from BayesianDLL import (
-    DeterministicParameter,
-    Model,
-    ObservedParameter,
-    RandomParameter,
-    sample_smc,
-)
+from BayesianDLL import DeterministicParameter, Model, ObservedParameter, RandomParameter
+from BayesianDLL.Samplers import sample_smc
 from BayesianDLL.Distributions import Bernoulli, Gamma, Normal
 from BayesianDLL.Evaluation import loo
 from BayesianDLL.Samplers import SamplingResult

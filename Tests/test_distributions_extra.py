@@ -418,7 +418,7 @@ def test_marginalised_latent_equals_brute_force_sum(make):
 
 
 def test_gibbs_posterior_of_a_beta_binomial_latent_matches_enumeration():
-    from BayesianDLL import sample
+    from BayesianDLL.Samplers import sample
     prior = BetaBinomial(4, 1.5, 2.5)
     y = 2.2
     support = torch.arange(0, 5.0)
@@ -436,7 +436,7 @@ def test_gibbs_posterior_of_a_beta_binomial_latent_matches_enumeration():
 
 # ---- parameter recovery with NUTS on simulated data
 def _posterior(model, n=100, warmup=100, chains=2, seed=5):
-    from BayesianDLL import sample
+    from BayesianDLL.Samplers import sample
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return sample(n, warmup, n_chains=chains, model=model, chain_method="vectorized", progress_bar=False, seed=seed)
@@ -480,7 +480,7 @@ def test_censored_regression_recovers_parameters_where_naive_fit_is_biased():
 
 
 def test_new_distributions_support_prior_and_posterior_predictive():
-    from BayesianDLL import prior_predictive
+    from BayesianDLL.Samplers import prior_predictive
     with Model() as model:
         eta = RandomParameter("eta", Normal(0.0, 1.0))
         cuts = RandomParameter("cuts", Ordered(Normal(0.0, 1.5), 2), shape=2)

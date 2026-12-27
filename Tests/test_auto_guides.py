@@ -5,10 +5,8 @@ import math
 import pytest
 import torch
 
-from BayesianDLL import (
-    Data, DeterministicParameter, Guide, Model, ObservedParameter,
-    RandomParameter, laplace, plate,
-)
+from BayesianDLL import Data, DeterministicParameter, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Variational import Guide, laplace
 from BayesianDLL.Distributions import Bernoulli, Beta, HalfNormal, Normal
 from BayesianDLL.Samplers import SamplingResult
 from BayesianDLL.Variational import bbvi, elbo

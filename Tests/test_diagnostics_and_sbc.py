@@ -7,7 +7,8 @@ import pytest
 import torch
 from scipy.stats import chisquare
 
-from BayesianDLL import Model, ObservedParameter, RandomParameter, laplace, plate
+from BayesianDLL import Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Variational import laplace
 from BayesianDLL.Distributions import Bernoulli, Normal
 from BayesianDLL.Evaluation import DiagnosticsResult, SBCResult, check_diagnostics, sbc
 from BayesianDLL.Evaluation._sbc import _uniformity_pvalue

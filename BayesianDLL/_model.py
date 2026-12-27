@@ -323,6 +323,7 @@ class Model:
         self.deterministic_params: dict[str, DeterministicParameter] = {}
         self.coords: dict[str, tuple] = {}
         self.dims: dict[str, tuple[str, ...]] = {}
+        self._forward_cache = None
         self.graph = DiGraph()
         self._enumeration_groups = []
         self._enumeration_group_of: dict[str, object] = {}
@@ -498,6 +499,18 @@ class Model:
             group.prepare(self)
         return list(self._enumeration_groups)
 
+    @contextmanager
+    def _cached_forward(self):
+        """Memoize deterministic node outputs for the duration of a read-only forward/backward pass."""
+        if self._forward_cache is not None:
+            yield
+            return
+        self._forward_cache = {}
+        try:
+            yield
+        finally:
+            self._forward_cache = None
+
     def _log_prob_of_terms(self, random_terms, observed_terms):
         """Sum the given prior and likelihood terms.
 
@@ -513,20 +526,21 @@ class Model:
         group_of = self._enumeration_group_of
         groups = []
         logp = 0.0
-        for parameter in random_terms:
-            group = group_of.get(parameter.name)
-            if group is None:
-                logp = logp + parameter.distribution._log_prob_unconstrained(parameter.unconstrained_value)
-            elif not any(group is g for g in groups):
-                groups.append(group)
-        for observed_parameter in observed_terms:
-            group = group_of.get(observed_parameter.name)
-            if group is None:
-                logp = logp + observed_parameter.distribution.log_pdf(observed_parameter.observed_values).sum()
-            elif not any(group is g for g in groups):
-                groups.append(group)
-        for group in groups:
-            logp = logp + group.log_marginal(self)
+        with self._cached_forward():
+            for parameter in random_terms:
+                group = group_of.get(parameter.name)
+                if group is None:
+                    logp = logp + parameter.distribution._log_prob_unconstrained(parameter.unconstrained_value)
+                elif not any(group is g for g in groups):
+                    groups.append(group)
+            for observed_parameter in observed_terms:
+                group = group_of.get(observed_parameter.name)
+                if group is None:
+                    logp = logp + observed_parameter.distribution.log_pdf(observed_parameter.observed_values).sum()
+                elif not any(group is g for g in groups):
+                    groups.append(group)
+            for group in groups:
+                logp = logp + group.log_marginal(self)
         return logp
 
     def sample_enumerated(self):
@@ -734,60 +748,61 @@ class Model:
                     continue
                 _add_grad(cotangents, p_name, _sum_to_shape(weight_gradient(p_grad, weight), target_shape))
 
-        for node_name in reversed(self._topo_order):
-            if nodes is not None and node_name not in nodes:
-                continue
-            if node_name in self.observed_params:
-                if not is_active(node_name):
+        with self._cached_forward():
+            for node_name in reversed(self._topo_order):
+                if nodes is not None and node_name not in nodes:
                     continue
-                obs_param = self.observed_params[node_name]
-                add_param_grads(obs_param.distribution, obs_param.observed_values, term_weights.get(node_name))
-
-            elif node_name in self.deterministic_params:
-                if node_name in cotangents:
-                    det_param = self.deterministic_params[node_name]
-                    bar_v = cotangents[node_name]
-                    if getattr(det_param, "vjp_func", None) is not None:
-                        # Vector-Jacobian product: no Jacobian is materialised.
-                        input_values = det_param.input_values()
-                        input_grads = det_param.vjp(bar_v, input_values)
-                        seen = set()
-                        for inp, value in zip(det_param.inputs, input_values):
-                            inp_name = getattr(inp, "name", None)
-                            if inp_name in seen or inp_name not in input_grads:
-                                continue
-                            seen.add(inp_name)
-                            if inp_name in self.params or inp_name in self.deterministic_params:
-                                _add_grad(cotangents, inp_name, _sum_to_shape(input_grads[inp_name], value.shape))
+                if node_name in self.observed_params:
+                    if not is_active(node_name):
                         continue
-                    local_derivatives = det_param.derivatives()
-                    for inp in det_param.inputs:
-                        inp_name = inp.name if hasattr(inp, "name") else None
-                        if inp_name and (inp_name in self.params or inp_name in self.deterministic_params):
-                            target_param = self.params[inp_name] if inp_name in self.params else self.deterministic_params[inp_name]
-                            target_shape = target_param.constrained_value.shape
-                            det_deriv = local_derivatives[inp_name]
-                            if not isinstance(det_deriv, torch.Tensor):
-                                det_deriv = torch.as_tensor(det_deriv, dtype=bar_v.dtype)
+                    obs_param = self.observed_params[node_name]
+                    add_param_grads(obs_param.distribution, obs_param.observed_values, term_weights.get(node_name))
 
-                            if (
-                                det_deriv.ndim == 2
-                                and det_deriv.shape[0] == bar_v.numel()
-                                and det_deriv.shape[1] == target_param.constrained_value.numel()
-                                and det_deriv.shape != bar_v.shape
-                            ):
-                                vjp = (bar_v.reshape(-1) @ det_deriv).reshape(target_shape)
-                            else:
-                                vjp = _sum_to_shape(bar_v * det_deriv, target_shape)
+                elif node_name in self.deterministic_params:
+                    if node_name in cotangents:
+                        det_param = self.deterministic_params[node_name]
+                        bar_v = cotangents[node_name]
+                        if getattr(det_param, "vjp_func", None) is not None:
+                            # Vector-Jacobian product: no Jacobian is materialised.
+                            input_values = det_param.input_values()
+                            input_grads = det_param.vjp(bar_v, input_values)
+                            seen = set()
+                            for inp, value in zip(det_param.inputs, input_values):
+                                inp_name = getattr(inp, "name", None)
+                                if inp_name in seen or inp_name not in input_grads:
+                                    continue
+                                seen.add(inp_name)
+                                if inp_name in self.params or inp_name in self.deterministic_params:
+                                    _add_grad(cotangents, inp_name, _sum_to_shape(input_grads[inp_name], value.shape))
+                            continue
+                        local_derivatives = det_param.derivatives()
+                        for inp in det_param.inputs:
+                            inp_name = inp.name if hasattr(inp, "name") else None
+                            if inp_name and (inp_name in self.params or inp_name in self.deterministic_params):
+                                target_param = self.params[inp_name] if inp_name in self.params else self.deterministic_params[inp_name]
+                                target_shape = target_param.constrained_value.shape
+                                det_deriv = local_derivatives[inp_name]
+                                if not isinstance(det_deriv, torch.Tensor):
+                                    det_deriv = torch.as_tensor(det_deriv, dtype=bar_v.dtype)
 
-                            _add_grad(cotangents, inp_name, vjp)
+                                if (
+                                    det_deriv.ndim == 2
+                                    and det_deriv.shape[0] == bar_v.numel()
+                                    and det_deriv.shape[1] == target_param.constrained_value.numel()
+                                    and det_deriv.shape != bar_v.shape
+                                ):
+                                    vjp = (bar_v.reshape(-1) @ det_deriv).reshape(target_shape)
+                                else:
+                                    vjp = _sum_to_shape(bar_v * det_deriv, target_shape)
 
-            elif node_name in self.params or node_name in self.enumerated_params:
-                if not is_active(node_name):
-                    continue
-                param = self._random_term(node_name)
-                if getattr(param.distribution, "parameters", None):
-                    add_param_grads(param.distribution, param.constrained_value, term_weights.get(node_name))
+                                _add_grad(cotangents, inp_name, vjp)
+
+                elif node_name in self.params or node_name in self.enumerated_params:
+                    if not is_active(node_name):
+                        continue
+                    param = self._random_term(node_name)
+                    if getattr(param.distribution, "parameters", None):
+                        add_param_grads(param.distribution, param.constrained_value, term_weights.get(node_name))
 
         constrained_set = set(constrained_names) if constrained_names else set()
         result = {}
@@ -1593,6 +1608,177 @@ class Model:
         for name, value in self._point_values(parameters).items():
             parameter = self.params.get(name, self.enumerated_params.get(name))
             parameter.set_constrained_value(value.to(device=parameter.constrained_value.device))
+
+    def evaluate(self, nodes, trace=None, data=None, n_samples=None):
+        """Evaluate one or more model nodes at given parameter settings and/or ``Data`` overrides.
+
+        Parameters
+        ----------
+        nodes : str or Parameter or sequence of (str or Parameter)
+            Node name(s) or object(s) (deterministic, random, or ``Data``) to evaluate.
+            A single node returns a ``torch.Tensor``; a sequence returns
+            ``dict[str, torch.Tensor]``.
+        trace : SamplingResult or MAPResult or dict[str, torch.Tensor], optional
+            Constrained parameter values: ``None`` uses the model's current
+            values; a ``MAPResult`` or dict of point tensors returns shape
+            ``(*node_shape)``; a ``SamplingResult`` or dict of traces
+            ``(n_chains, n_draws, *param_shape)`` returns
+            ``(n_chains, n_draws, *node_shape)`` (or ``(n_samples, *node_shape)``
+            when ``n_samples`` is given). Point tensors may be mixed with trace
+            tensors in a dict (they are broadcast across every draw). Omitted
+            parameters keep their current values.
+        data : dict[str or Data, torch.Tensor], optional
+            Temporary ``Data`` overrides applied during evaluation and restored
+            afterwards.
+        n_samples : int, optional
+            When evaluating a multi-draw trace, subsample ``n_samples`` evenly
+            spaced draws flattened across chains.
+
+        Returns
+        -------
+        torch.Tensor or dict[str, torch.Tensor]
+            Evaluated tensor(s) with all model parameters and ``Data`` restored.
+        """
+        from .Samplers._result import SamplingResult
+
+        single = isinstance(nodes, str) or hasattr(nodes, "name")
+        raw_nodes = [nodes] if single else list(nodes)
+        if not raw_nodes:
+            raise ValueError("nodes must contain at least one node name or object.")
+
+        resolved_nodes = []
+        for item in raw_nodes:
+            name = item.name if hasattr(item, "name") else item
+            if name in self.deterministic_params:
+                resolved_nodes.append((name, self.deterministic_params[name]))
+            elif name in self.params:
+                resolved_nodes.append((name, self.params[name]))
+            elif name in self.enumerated_params:
+                resolved_nodes.append((name, self.enumerated_params[name]))
+            elif name in self.data:
+                resolved_nodes.append((name, self.data[name]))
+            else:
+                raise KeyError(f"Node '{name}' not found in model.")
+
+        saved_data = []
+        if data is not None:
+            for key, value in data.items():
+                d_name = key.name if hasattr(key, "name") else key
+                if d_name not in self.data:
+                    raise KeyError(f"Data node '{d_name}' not found in model.")
+                data_node = self.data[d_name]
+                saved_data.append((data_node, data_node._value))
+                data_node.set_value(value)
+
+        all_latents = {**self.params, **self.enumerated_params}
+
+        def read_nodes():
+            out = {}
+            with self._cached_forward():
+                for name, node in resolved_nodes:
+                    val = node.value if isinstance(node, Data) else node.constrained_value
+                    out[name] = torch.as_tensor(val).detach().clone()
+            return out
+
+        try:
+            if trace is None:
+                res = read_nodes()
+                return res[resolved_nodes[0][0]] if single else res
+
+            if isinstance(trace, SamplingResult):
+                raw_params = {name: trace[name] for name in all_latents if name in trace}
+                is_trace_input = True
+            elif callable(getattr(trace, "mode", None)):
+                raw_params = {name: val for name, val in trace.mode().items() if name in all_latents}
+                is_trace_input = False
+            elif isinstance(trace, Mapping):
+                raw_params = {name: torch.as_tensor(val) for name, val in trace.items() if name in all_latents}
+                is_trace_input = any(
+                    val.ndim == all_latents[name].constrained_value.ndim + 2
+                    for name, val in raw_params.items()
+                )
+            else:
+                raise TypeError(
+                    f"trace must be a SamplingResult, MAPResult, mapping, or None; got {type(trace).__name__}."
+                )
+
+            if not is_trace_input:
+                if n_samples is not None:
+                    raise ValueError("n_samples is only valid when trace contains multiple draws.")
+                eta = {
+                    name: all_latents[name].distribution.transform.forward(
+                        torch.as_tensor(val).to(
+                            device=all_latents[name].unconstrained_value.device,
+                            dtype=all_latents[name].constrained_value.dtype,
+                        )
+                    )
+                    for name, val in raw_params.items()
+                }
+                with self.temporarily_set_many(eta):
+                    res = read_nodes()
+                return res[resolved_nodes[0][0]] if single else res
+
+            # Multi-draw trace: separate trace-shaped entries from point entries.
+            trace_entries = {}
+            point_entries = {}
+            n_chains = n_draws = None
+            for name, val in raw_params.items():
+                val = torch.as_tensor(val)
+                if val.ndim == all_latents[name].constrained_value.ndim + 2:
+                    if n_chains is None:
+                        n_chains, n_draws = val.shape[0], val.shape[1]
+                    elif val.shape[:2] != (n_chains, n_draws):
+                        raise ValueError(
+                            f"Trace entry '{name}' has leading shape {tuple(val.shape[:2])}, expected {(n_chains, n_draws)}."
+                        )
+                    trace_entries[name] = val.flatten(0, 1)
+                else:
+                    point_entries[name] = val
+
+            total = n_chains * n_draws
+            if n_samples is None:
+                indices = list(range(total))
+                lead_shape = (n_chains, n_draws)
+            else:
+                if n_samples <= 0 or n_samples > total:
+                    raise ValueError(f"n_samples must be between 1 and {total}, got {n_samples}.")
+                indices = torch.linspace(0, total - 1, steps=n_samples, dtype=torch.float64).long().tolist()
+                lead_shape = (n_samples,)
+
+            fixed_eta = {
+                name: all_latents[name].distribution.transform.forward(
+                    val.to(
+                        device=all_latents[name].unconstrained_value.device,
+                        dtype=all_latents[name].constrained_value.dtype,
+                    )
+                )
+                for name, val in point_entries.items()
+            }
+
+            collected = {name: [] for name, _ in resolved_nodes}
+            for idx in indices:
+                eta = dict(fixed_eta)
+                for name, flat_vals in trace_entries.items():
+                    param = all_latents[name]
+                    eta[name] = param.distribution.transform.forward(
+                        flat_vals[idx].to(
+                            device=param.unconstrained_value.device,
+                            dtype=param.constrained_value.dtype,
+                        )
+                    )
+                with self.temporarily_set_many(eta):
+                    step_out = read_nodes()
+                for name, tensor in step_out.items():
+                    collected[name].append(tensor)
+
+            res = {
+                name: torch.stack(vals, dim=0).reshape(*lead_shape, *vals[0].shape)
+                for name, vals in collected.items()
+            }
+            return res[resolved_nodes[0][0]] if single else res
+        finally:
+            for data_node, old_value in saved_data:
+                data_node._value = old_value
 
     def posterior_predictive(self, trace, n_samples=None, samples_per_step=20, progress_bar=True):
         """Draw posterior predictive samples conditional on observed data.

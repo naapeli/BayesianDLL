@@ -30,7 +30,8 @@ import math
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Model, ObservedParameter, RandomParameter, plate, sample, sample_smc
+from BayesianDLL import Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Samplers import sample, sample_smc
 from BayesianDLL.Deterministic import Elementwise
 from BayesianDLL.Distributions import Gamma, Normal, StudentT
 

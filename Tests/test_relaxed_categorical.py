@@ -4,17 +4,9 @@ import math
 import pytest
 import torch
 
-from BayesianDLL import (
-    Data,
-    Guide,
-    Model,
-    ObservedParameter,
-    RandomParameter,
-    VariationalParameter,
-    bbvi,
-    plate,
-    sample,
-)
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Samplers import sample
+from BayesianDLL.Variational import Guide, VariationalParameter, bbvi
 from BayesianDLL.Deterministic import SiLU
 from BayesianDLL.Distributions import Normal, RelaxedOneHotCategorical
 from BayesianDLL.Variational import _ELBO

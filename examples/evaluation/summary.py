@@ -1,6 +1,6 @@
 """
-Posterior Summary Table
-=======================
+Posterior Summary Table and Result Serialization
+================================================
 
 ``summary(result)`` (or ``result.summary()``) turns posterior draws into a
 table with one row per scalar component: the mean and standard deviation, an
@@ -10,18 +10,21 @@ standard errors of the mean and of the standard deviation. Deterministic
 nodes are added with ``include_deterministic=True``. A plain dict of draws
 with shape ``(n_chains, n_draws, ...)`` works as well.
 
-The draws here are simulated from known distributions and wrapped in a
-``SamplingResult``, so the table can be checked against the true values and
-against ``arviz.summary``. The figure shows the 94% intervals from both
-libraries next to the true means.
+This example also demonstrates round-trip serialization of a
+:class:`~BayesianDLL.Samplers.SamplingResult` via ``result.save(...)`` and
+``SamplingResult.load(...)``, and compares the summary table against
+``arviz.summary``.
 """
+
+from pathlib import Path
+import tempfile
 
 import arviz as az
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from BayesianDLL import SamplingResult
+from BayesianDLL.Samplers import SamplingResult
 
 
 torch.manual_seed(42)
@@ -52,6 +55,14 @@ result = SamplingResult(
 table = result.summary(hdi_prob=0.94, include_deterministic=True)
 print("BayesianDLL summary")
 print(table.to_string())
+
+# Round-trip save and reload of a SamplingResult archive
+with tempfile.TemporaryDirectory() as tmpdir:
+    archive = Path(tmpdir) / "posterior_result.pt"
+    result.save(archive)
+    reloaded = SamplingResult.load(archive)
+assert reloaded.summary(hdi_prob=0.94, include_deterministic=True).equals(table)
+print("\nSaved and reloaded SamplingResult cleanly (summaries match identically).")
 
 draws = {**result.trace, **result.deterministic_trace}
 idata = az.convert_to_dataset({name: value.numpy() for name, value in draws.items()})

@@ -1,6 +1,6 @@
 """
-Elliptical Slice Sampling and Result Serialization
-==================================================
+Elliptical Slice Sampling
+=========================
 
 :class:`~BayesianDLL.Samplers.EllipticalSlice` (``sampler="elliptical_slice"``)
 samples models with a correlated Gaussian prior and a non-Gaussian likelihood.
@@ -13,15 +13,9 @@ This example covers:
 
 1. A :class:`~BayesianDLL.TimeSeries.TimeSeries` random-walk log-rate model
    with Poisson counts, using per-parameter ``sampler="elliptical_slice"``.
-2. Saving and reloading a :class:`~BayesianDLL.Samplers.SamplingResult` with
-   :meth:`~BayesianDLL.Samplers.SamplingResult.save` and
-   :meth:`~BayesianDLL.Samplers.SamplingResult.load`.
-3. A :class:`~BayesianDLL.GP.LatentGP` binary classification model sampled
+2. A :class:`~BayesianDLL.GP.LatentGP` binary classification model sampled
    with ``model.sample(..., sampler="elliptical_slice")``.
 """
-
-from pathlib import Path
-import tempfile
 
 import matplotlib.pyplot as plt
 import torch
@@ -29,9 +23,8 @@ import torch
 from BayesianDLL import Data, Model, ObservedParameter, RandomParameter
 from BayesianDLL.Deterministic import Exp
 from BayesianDLL.Distributions import Bernoulli, Poisson
-from BayesianDLL.Evaluation import check_diagnostics, loo
+from BayesianDLL.Evaluation import check_diagnostics
 from BayesianDLL.GP import LatentGP, RBF
-from BayesianDLL.Samplers import SamplingResult
 from BayesianDLL.TimeSeries import Level, TimeSeries
 
 
@@ -65,25 +58,6 @@ print(f"Mean likelihood evaluations per step: {n_evals.mean():.2f}")
 print("Poisson GRW diagnostics:", check_diagnostics(ess_result))
 
 # %%
-# Saving and loading results
-# --------------------------
-# :meth:`~BayesianDLL.Samplers.SamplingResult.save` and
-# :meth:`~BayesianDLL.Samplers.SamplingResult.load` round-trip traces,
-# summaries, and PSIS-LOO scores.
-with tempfile.TemporaryDirectory() as tmpdir:
-    archive_path = Path(tmpdir) / "elliptical_slice_poisson_result.pt"
-    ess_result.save(archive_path)
-    loaded_result = SamplingResult.load(archive_path)
-
-torch.testing.assert_close(loaded_result["x"], ess_result["x"])
-torch.testing.assert_close(loaded_result["rate"], ess_result["rate"])
-assert loaded_result.summary().equals(ess_result.summary())
-
-loo_orig = loo(ess_result)
-loo_loaded = loo(loaded_result)
-print(f"Round-trip ELPD-LOO: original {loo_orig.elpd:.3f}, loaded {loo_loaded.elpd:.3f}")
-
-# %%
 # Latent GP classification
 # ------------------------
 n_pts = 24
@@ -107,7 +81,7 @@ print("LatentGP diagnostics:", check_diagnostics(gp_result))
 # %%
 # Figures
 # -------
-rate_draws = loaded_result["rate"].reshape(-1, T)
+rate_draws = ess_result["rate"].reshape(-1, T)
 prob_draws = torch.sigmoid(gp_result["f"].reshape(-1, n_pts))
 
 fig, axes = plt.subplots(1, 3, figsize=(15, 4.3), layout="constrained")

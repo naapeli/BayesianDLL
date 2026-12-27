@@ -35,7 +35,8 @@ import math
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, bbvi, elbo, laplace, plate
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Variational import bbvi, elbo, laplace
 from BayesianDLL.Distributions import Bernoulli, Beta, Normal
 
 

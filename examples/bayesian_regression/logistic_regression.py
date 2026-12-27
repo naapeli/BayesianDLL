@@ -16,6 +16,8 @@ The figures show the model graph and the fitted probability curve with a 95%
 credible band, the true curve and the binned observed frequencies.
 """
 
+# sphinx_gallery_thumbnail_number = -1
+
 import matplotlib.pyplot as plt
 import torch
 

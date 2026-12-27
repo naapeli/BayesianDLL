@@ -45,8 +45,9 @@ Minimal Example
 .. code-block:: python
 
    import torch
-   from BayesianDLL import Model, RandomParameter, ObservedParameter, sample, plate
+   from BayesianDLL import Model, RandomParameter, ObservedParameter, plate
    from BayesianDLL.Distributions import Normal, HalfNormal
+   from BayesianDLL.Samplers import sample
    from BayesianDLL.Evaluation import summary
 
    data = torch.normal(5.0, 3.0 ** 0.5, size=(100,), dtype=torch.float64)

@@ -33,7 +33,8 @@ is about 8 nats lower.
 import matplotlib.pyplot as plt
 import torch
 
-from BayesianDLL import Data, Guide, Model, ObservedParameter, RandomParameter, VariationalParameter, plate
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Variational import Guide, VariationalParameter
 from BayesianDLL.Distributions import Normal
 from BayesianDLL.Distributions.Transforms import LogTransform
 from BayesianDLL.GP import RBF, LatentGP

@@ -1,7 +1,8 @@
 import pytest
 import torch
 
-from BayesianDLL import Data, EMResult, Guide, Model, ObservedParameter, RandomParameter, em, plate
+from BayesianDLL import Data, Model, ObservedParameter, RandomParameter, plate
+from BayesianDLL.Variational import EMResult, Guide, em
 from BayesianDLL.Distributions import Bernoulli, Beta, HalfNormal, Normal, Ordered
 
 

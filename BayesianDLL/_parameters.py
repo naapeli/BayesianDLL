@@ -142,6 +142,7 @@ class RandomParameter(_OperatorMixin):
         self.distribution = distribution
         self.event_shape = event_shape
         self.dims = dims
+        self._owner_model = model
         self.constrained_value = initial_value
         self.unconstrained_value = self.distribution.transform.forward(self.constrained_value)
         self.sampler = sampler
@@ -172,6 +173,9 @@ class RandomParameter(_OperatorMixin):
             raise TypeError("unconstrained_value should be a torch.Tensor.")
         self.unconstrained_value = unconstrained_value
         self.constrained_value = self.distribution.transform.inverse(unconstrained_value)
+        cache = getattr(getattr(self, "_owner_model", None), "_forward_cache", None)
+        if cache is not None:
+            cache.clear()
 
     def set_constrained_value(self, constrained_value):
         """Set the constrained value (the unconstrained value follows via the forward transform)."""
@@ -179,6 +183,9 @@ class RandomParameter(_OperatorMixin):
             raise TypeError("constrained_value should be a torch.Tensor.")
         self.constrained_value = constrained_value
         self.unconstrained_value = self.distribution.transform.forward(constrained_value)
+        cache = getattr(getattr(self, "_owner_model", None), "_forward_cache", None)
+        if cache is not None:
+            cache.clear()
 
 
 def _initial_dtype_and_device(distribution):
@@ -458,8 +465,14 @@ class DeterministicParameter(_OperatorMixin):
             out = self.batched_forward(values)
             self._batched_cache = (key, values, out)
             return out
+        cache = getattr(model, "_forward_cache", None) if model is not None else None
+        if cache is not None and self.name in cache:
+            return cache[self.name]
         inputs = [self._get_constrained_value(input) for input in self.inputs]
-        return self.forward_func(*inputs)
+        out = self.forward_func(*inputs)
+        if cache is not None:
+            cache[self.name] = out
+        return out
 
     # ------------------------------------------------------------ batching
     # In a batched model (see BayesianDLL._batching) the inputs that depend on
