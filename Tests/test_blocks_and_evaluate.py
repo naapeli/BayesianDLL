@@ -428,6 +428,31 @@ def test_compiled_evaluator_parity_dynamic_inputs_and_fallback():
     assert comp_ts._disabled is True
     assert comp_ts(torch.tensor(0.1), torch.tensor(0.0)) is None
 
+    # 4. Data-backed ObservedParameter must keep its Data link after compilation & condition()
+    x_a = torch.linspace(-1.0, 1.0, 12, dtype=torch.float64)
+    y_a = 1.5 + 2.0 * x_a
+    with Model() as m_cond:
+        xd_c = Data("x", x_a)
+        yd_c = Data("y", y_a)
+        a_p = RandomParameter("a", Normal(0.0, 3.0))
+        b_p = RandomParameter("b", Normal(0.0, 3.0))
+        ObservedParameter("y_obs", Normal(a_p + b_p * xd_c, 0.5), yd_c)
+    m_cond.compile()
+    with m_cond.batched(2):
+        blk_c = VectorizedBlock(m_cond, ["a", "b"], "nuts")
+        comp_c = CompiledEvaluator(
+            m_cond, blk_c.param_names, blk_c._random_terms, blk_c._observed_terms,
+            nodes=blk_c._grad_nodes, packed=True, slices=blk_c.slices, batched=True,
+        )
+        assert comp_c(torch.zeros(2, 2, dtype=torch.float64)) is not None
+    # Original Data link must be intact and conditioning on a different dataset size must work
+    assert isinstance(m_cond.observed_params["y_obs"]._observed_values, Data)
+    x_b = torch.linspace(-2.0, 2.0, 7, dtype=torch.float64)
+    y_b = -0.5 + 0.8 * x_b
+    m_new = m_cond.condition(x=x_b, y=y_b)
+    lp_new, g_new = m_new.log_prob_and_grad()
+    assert torch.isfinite(lp_new) and all(torch.isfinite(v).all() for v in g_new.values())
+
 
 def test_tier3_fused_distributions_kernels_and_batched_elbo():
     from BayesianDLL import Model, ObservedParameter, RandomParameter

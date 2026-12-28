@@ -160,8 +160,11 @@ class CompiledEvaluator:
         param_set = set(self.param_names)
         self._ext_params = tuple(p for n, p in model.params.items() if n not in param_set)
         self._data_nodes = tuple(model.data.values())
+        # Only track ObservedParameters that hold a raw tensor directly; those
+        # backed by a Data node already flow through _data_nodes without
+        # overwriting the Data link.
         self._obs_nodes = tuple(
-            o for o in self.observed_terms if isinstance(o.observed_values, torch.Tensor)
+            o for o in self.observed_terms if isinstance(o._observed_values, torch.Tensor)
         )
 
         self._disabled = (
@@ -171,10 +174,15 @@ class CompiledEvaluator:
         # Map signature -> compiled ScriptFunction (or None if that signature failed parity)
         self._cache: dict = {}
 
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state["_cache"] = {}
+        return state
+
     def _collect_extras(self):
         ext_vals = [p.unconstrained_value for p in self._ext_params]
         data_vals = [d._value for d in self._data_nodes]
-        obs_vals = [o.observed_values for o in self._obs_nodes]
+        obs_vals = [o._observed_values for o in self._obs_nodes]
         return ext_vals, data_vals, obs_vals
 
     def _signature(self, primary_tensors, ext_vals, data_vals, obs_vals):
@@ -237,7 +245,7 @@ class CompiledEvaluator:
                 idx += n_data
             if n_obs:
                 for o, v in zip(self._obs_nodes, args[idx:idx + n_obs]):
-                    o.observed_values = v
+                    o._observed_values = v
             if self.packed:
                 theta = prim[0]
                 if self.batched:
@@ -282,7 +290,7 @@ class CompiledEvaluator:
             n: (p.unconstrained_value, p.constrained_value) for n, p in model.params.items()
         }
         saved_data = [d._value for d in self._data_nodes]
-        saved_obs = [o.observed_values for o in self._obs_nodes]
+        saved_obs = [o._observed_values for o in self._obs_nodes]
         saved_fcache = getattr(model, "_forward_cache", None)
 
         def restore_state():
@@ -293,7 +301,7 @@ class CompiledEvaluator:
             for d, v in zip(self._data_nodes, saved_data):
                 d._value = v
             for o, v in zip(self._obs_nodes, saved_obs):
-                o.observed_values = v
+                o._observed_values = v
             model._forward_cache = saved_fcache
             _clear_det_caches(model)
 

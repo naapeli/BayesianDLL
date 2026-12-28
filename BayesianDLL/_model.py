@@ -2277,7 +2277,7 @@ def condition(model: Model, random_variable_names_and_values: dict = None, **kwa
     # reference to the random parameter in the copy (distributions of its
     # children, deterministic inputs, the model dictionaries) point to it.
     replacements = {}
-    memo = {}
+    memo = {id(model._compiled_evaluators): {}}
     for name in latent_values:
         shell = ObservedParameter.__new__(ObservedParameter)
         replacements[name] = shell

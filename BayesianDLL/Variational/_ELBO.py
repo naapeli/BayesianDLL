@@ -529,16 +529,18 @@ def estimate_elbo(model, pieces, n_samples, scales=None, baseline_owner=None, kl
                 b_res = b_eval(*stacked)
                 if b_res is not None:
                     lp_vec, b_grads = b_res
-                    log_q_sum = 0.0
+                    values_b = []
                     for i in range(n_samples):
+                        log_q_i = 0.0
                         for piece in pieces:
-                            log_q_sum = log_q_sum + piece.log_q(i)
+                            log_q_i = log_q_i + piece.log_q(i)
+                        values_b.append(lp_vec[i] - log_q_i)
                         sample_grads = {n: b_grads[n][i] for n in names}
                         for piece in pieces:
                             piece.accumulate(i, sample_grads, grads)
                     for key in grads:
                         grads[key] = grads[key] / n_samples
-                    return (lp_vec.sum() - log_q_sum) / n_samples, grads
+                    return sum(values_b) / n_samples, grads
 
     compiled_eval = None
     if can_compile:
