@@ -221,3 +221,102 @@ def test_exact_gp_predictive_return_moments_dense_and_sparse():
     assert m_means.shape == (1, 2, 10)
     assert m_covs.shape == (1, 2, 10, 10)
     torch.testing.assert_close(m_means[0, 0], -m_means[0, 1], atol=1e-10, rtol=1e-10)
+
+
+def test_fused_distribution_and_model_log_prob_and_grad_parity():
+    from BayesianDLL.Distributions import (
+        Bernoulli,
+        HalfNormal,
+        Laplace,
+        LogNormal,
+        MultivariateNormal,
+        Poisson,
+        StudentT,
+    )
+    from BayesianDLL.GP import ConstantMean, ExactGP, RBF
+
+    torch.manual_seed(0)
+
+    # 1. Fused distribution hooks match separate log_pdf / log_pdf_grad / log_pdf_param_grads exactly
+    x = torch.tensor([0.4, 1.3, 2.2], dtype=torch.float64)
+    for dist in [
+        Normal(0.5, 1.7),
+        Normal(torch.tensor([0.1, 0.2, 0.3], dtype=torch.float64), torch.tensor([0.7, 1.2, 2.0], dtype=torch.float64)),
+        HalfNormal(1.8),
+        HalfNormal(torch.tensor([0.8, 1.5, 2.1], dtype=torch.float64)),
+        LogNormal(0.2, 0.9),
+        Laplace(-0.3, 1.4),
+        StudentT(4.5, 0.2, 1.3),
+    ]:
+        lp, gx = dist.log_pdf_and_grad(x)
+        torch.testing.assert_close(lp, dist.log_pdf(x), atol=1e-12, rtol=1e-12)
+        torch.testing.assert_close(gx, dist.log_pdf_grad(x), atol=1e-12, rtol=1e-12)
+
+        lp2, pg = dist.log_pdf_and_param_grads(x)
+        torch.testing.assert_close(lp2, dist.log_pdf(x), atol=1e-12, rtol=1e-12)
+        ref_pg = dist.log_pdf_param_grads(x)
+        for k, v in ref_pg.items():
+            torch.testing.assert_close(pg[k], v, atol=1e-12, rtol=1e-12)
+
+        z = dist.transform.forward(x)
+        ul, ug = dist._log_prob_and_grad_unconstrained(z)
+        torch.testing.assert_close(ul, dist._log_prob_unconstrained(z), atol=1e-12, rtol=1e-12)
+        torch.testing.assert_close(ug, dist._log_prob_grad_unconstrained(z), atol=1e-12, rtol=1e-12)
+
+    # MultivariateNormal + discrete Bernoulli / Poisson
+    L = torch.tensor([[1.2, 0.0], [0.4, 0.9]], dtype=torch.float64)
+    mvn = MultivariateNormal(torch.tensor([0.2, -0.5], dtype=torch.float64), scale_tril=L)
+    xv = torch.tensor([0.7, -0.1], dtype=torch.float64)
+    lp, gx = mvn.log_pdf_and_grad(xv)
+    torch.testing.assert_close(lp, mvn.log_pdf(xv), atol=1e-12, rtol=1e-12)
+    torch.testing.assert_close(gx, mvn.log_pdf_grad(xv), atol=1e-12, rtol=1e-12)
+    lp2, pg = mvn.log_pdf_and_param_grads(xv)
+    torch.testing.assert_close(lp2, mvn.log_pdf(xv), atol=1e-12, rtol=1e-12)
+    for k, v in mvn.log_pdf_param_grads(xv).items():
+        torch.testing.assert_close(pg[k], v, atol=1e-12, rtol=1e-12)
+
+    for dist, obs in [
+        (Bernoulli(logits=torch.tensor([-0.4, 0.8, 1.1], dtype=torch.float64)), torch.tensor([0.0, 1.0, 1.0], dtype=torch.float64)),
+        (Bernoulli(probs=torch.tensor([0.3, 0.7, 0.6], dtype=torch.float64)), torch.tensor([0.0, 1.0, 0.0], dtype=torch.float64)),
+        (Poisson(torch.tensor([1.2, 3.4, 0.8], dtype=torch.float64)), torch.tensor([1.0, 4.0, 0.0], dtype=torch.float64)),
+    ]:
+        lp, pg = dist.log_pdf_and_param_grads(obs)
+        torch.testing.assert_close(lp, dist.log_pdf(obs), atol=1e-12, rtol=1e-12)
+        for k, v in dist.log_pdf_param_grads(obs).items():
+            torch.testing.assert_close(pg[k], v, atol=1e-12, rtol=1e-12)
+
+    # 2. Model.log_prob_and_grad matches model_log_prob + joint_grad_log_prob (unbatched & batched, hierarchical & ExactGP)
+    xg = torch.linspace(0.0, 2.0, 12, dtype=torch.float64)
+    yg = torch.sin(xg) + 0.1 * torch.randn(12, dtype=torch.float64)
+    with Model() as hier_model:
+        mu = RandomParameter("mu", Normal(0.0, 3.0))
+        tau = RandomParameter("tau", HalfNormal(2.0))
+        with plate("g", 12):
+            alpha = RandomParameter("alpha", Normal(mu, tau), shape=())
+            ObservedParameter("y", Normal(alpha, 0.3), yg)
+
+    lp, grads = hier_model.log_prob_and_grad()
+    torch.testing.assert_close(lp, hier_model.model_log_prob(), atol=1e-12, rtol=1e-12)
+    ref_grads = hier_model.joint_grad_log_prob()
+    for name in ref_grads:
+        torch.testing.assert_close(grads[name], ref_grads[name], atol=1e-12, rtol=1e-12)
+
+    with hier_model.batch(3):
+        lp_b, grads_b = hier_model.log_prob_and_grad()
+        torch.testing.assert_close(lp_b, hier_model.model_log_prob(), atol=1e-12, rtol=1e-12)
+        ref_grads_b = hier_model.joint_grad_log_prob()
+        for name in ref_grads_b:
+            torch.testing.assert_close(grads_b[name], ref_grads_b[name], atol=1e-12, rtol=1e-12)
+
+    with Model() as gp_model:
+        xi = Data("x", xg)
+        ls = Exp("ls", RandomParameter("log_ls", Normal(-0.5, 0.5), initial_value=torch.tensor([-0.5], dtype=torch.float64)))
+        var = Exp("var", RandomParameter("log_var", Normal(0.0, 0.5), initial_value=torch.tensor([0.0], dtype=torch.float64)))
+        c = RandomParameter("c", Normal(0.0, 1.0), initial_value=torch.tensor([0.1], dtype=torch.float64))
+        ObservedParameter("y", ExactGP("gp", xi, RBF(ls, var), noise_variance=0.05, mean=ConstantMean(c)), yg)
+
+    lp_gp, g_gp = gp_model.log_prob_and_grad()
+    torch.testing.assert_close(lp_gp, gp_model.model_log_prob(), atol=1e-12, rtol=1e-12)
+    ref_gp = gp_model.joint_grad_log_prob()
+    for name in ref_gp:
+        torch.testing.assert_close(g_gp[name], ref_gp[name], atol=1e-12, rtol=1e-12)

@@ -106,9 +106,32 @@ class VectorizedBlock:
                 self.model._batch_mode = mode
 
     def value_and_gradient(self, theta):
-        """Log target ``(C,)`` and gradient ``(C, d)`` with a single unpacking of ``theta``."""
+        """Log target ``(C,)`` and gradient ``(C, d)`` in a single fused pass."""
         self.unpack_and_set(theta)
-        return self.log_target(theta, unpack=False), self.gradient(theta, unpack=False)
+        model = self.model
+
+        def evaluate():
+            lp, grads = model._value_and_grad_of_terms(
+                self.param_names,
+                self._random_terms,
+                self._observed_terms,
+                nodes=self._grad_nodes,
+            )
+            leading = grads[self.param_names[0]].shape[0] if model.n_chains is not None else None
+            if leading is None:
+                flat = torch.cat([grads[name].reshape(-1) for name in self.param_names])
+                return torch.as_tensor(lp, dtype=theta.dtype, device=theta.device), flat
+            flat = torch.cat([grads[name].reshape(model.n_chains, -1) for name in self.param_names], dim=1)
+            return torch.as_tensor(lp, dtype=theta.dtype, device=theta.device).expand(self.n_chains), flat
+
+        def failure():
+            return (
+                torch.tensor(-math.inf, dtype=theta.dtype, device=theta.device),
+                torch.full((self.total_dim,), math.nan, dtype=theta.dtype, device=theta.device),
+            )
+
+        lp, grad = self._guarded(evaluate, evaluate, failure)
+        return torch.as_tensor(lp, dtype=theta.dtype, device=theta.device).expand(self.n_chains), grad
 
     def log_target(self, theta, unpack=True):
         if unpack:

@@ -629,6 +629,8 @@ class VectorizedNUTS:
         sum_alpha = torch.zeros(n_chains, dtype=dtype, device=device)
         diverging = torch.zeros(n_chains, dtype=torch.bool, device=device)
         neg_inf = torch.full((n_chains,), -math.inf, dtype=dtype, device=device)
+        pos_inf = torch.full((n_chains,), math.inf, dtype=dtype, device=device)
+        zeros_c = torch.zeros(n_chains, dtype=dtype, device=device)
 
         for j in range(self.max_depth):
             if not bool(active.any()):
@@ -648,13 +650,13 @@ class VectorizedNUTS:
                 theta_n, r_n, grad_n, lp_n = self.leapfrog(cursor[0], cursor[1], cursor[2], direction * step_size)
                 H = -lp_n + self._kinetic(r_n)
                 finite = torch.isfinite(H) & _finite_rows(grad_n) & _finite_rows(theta_n)
-                energy_error = torch.where(finite, H - H0, torch.full_like(H, math.inf))
+                energy_error = torch.where(finite, H - H0, pos_inf)
                 divergent = sub_active & (~finite | (energy_error > self.max_delta))
                 diverging = diverging | divergent
                 valid = sub_active & ~divergent
                 log_w = torch.where(finite, -energy_error, neg_inf)
-                alpha = torch.where(finite, torch.exp((-energy_error).clamp(max=0.0)), torch.zeros_like(H))
-                sum_alpha = sum_alpha + torch.where(sub_active, alpha, torch.zeros_like(alpha))
+                alpha = torch.where(finite, torch.exp((-energy_error).clamp(max=0.0)), zeros_c)
+                sum_alpha = sum_alpha + torch.where(sub_active, alpha, zeros_c)
                 n_leapfrog = n_leapfrog + sub_active.to(dtype)
                 # Progressive (multinomial) sampling within the subtree.
                 new_sub_log_w = torch.logaddexp(sub_log_w, log_w)

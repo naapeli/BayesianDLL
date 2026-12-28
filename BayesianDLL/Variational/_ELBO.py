@@ -488,8 +488,11 @@ def estimate_elbo(model, pieces, n_samples, scales=None, baseline_owner=None, kl
                 eta.update(values_i)
                 log_jacobian = log_jacobian + jacobian_i
             with model.temporarily_set_many(eta), model._cached_forward():
-                log_p = scaled_log_joint(model, scales)
-                model_grads = scaled_log_joint_grad(model, names, scales, constrained_names=constrained_names) if names else {}
+                if names and not scales and not constrained_names:
+                    log_p, model_grads = model.log_prob_and_grad(names)
+                else:
+                    log_p = scaled_log_joint(model, scales)
+                    model_grads = scaled_log_joint_grad(model, names, scales, constrained_names=constrained_names) if names else {}
                 tempered = log_p
                 if annealed:
                     # log p(theta) + log p(y | theta) / w and its gradient,

@@ -22,6 +22,7 @@ from numbers import Integral, Number
 import torch
 import torch.nn.functional as F
 
+from .._batching import pad_to as _pad_to, sum_to_batched as _sum_to_batched
 from .._data import Data
 from .._parameters import DeterministicParameter, ObservedParameter, RandomParameter, VariationalParameter
 
@@ -226,20 +227,27 @@ class _Block(DeterministicParameter):
         return values, flags, unbatched_ndims
 
     def batched_forward(self, input_values):
+        key = tuple(id(v) for v in input_values)
         values, flags, unbatched_ndims = self._batched_setup(input_values)
-        return self._to_batched_output(self._compute_batched(values, flags, unbatched_ndims))
+        raw_out = self._compute_batched(values, flags, unbatched_ndims)
+        self._batched_raw_cache = (key, input_values, values, flags, unbatched_ndims, raw_out)
+        return self._to_batched_output(raw_out)
 
     def batched_vjp(self, cotangent, input_values):
-        from .._batching import pad_to, sum_to_batched
-        values, flags, unbatched_ndims = self._batched_setup(input_values)
-        out = self._compute_batched(values, flags, unbatched_ndims)
-        g = pad_to(cotangent, out.ndim)
+        key = tuple(id(v) for v in input_values)
+        cached = getattr(self, "_batched_raw_cache", None)
+        if cached is not None and cached[0] == key:
+            _, _, values, flags, unbatched_ndims, out = cached
+        else:
+            values, flags, unbatched_ndims = self._batched_setup(input_values)
+            out = self._compute_batched(values, flags, unbatched_ndims)
+        g = _pad_to(cotangent, out.ndim)
         grads = self._arg_grads_batched(g, values, out, self._needs, flags, unbatched_ndims)
         result = {}
         for arg, need, flag, position, grad in zip(self._args, self._needs, flags, self._positions, grads):
             if not need or not flag or grad is None:
                 continue
-            grad = sum_to_batched(grad, input_values[position].shape)
+            grad = _sum_to_batched(grad, input_values[position].shape)
             result[arg.name] = result[arg.name] + grad if arg.name in result else grad
         return result
 

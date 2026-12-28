@@ -453,6 +453,9 @@ class DeterministicParameter(_OperatorMixin):
         if model is not None and model.n_chains is not None and self.name in model._batched_nodes:
             if model._batch_mode == "loop":
                 return model._loop_over_chains(lambda: self.constrained_value)
+            fcache = getattr(model, "_forward_cache", None)
+            if fcache is not None and self.name in fcache:
+                return fcache[self.name]
             # The batched value is read many times per evaluation (by every
             # child and the reverse pass); cache it for the current input
             # tensors. Values are never modified in place, so the identity
@@ -461,9 +464,12 @@ class DeterministicParameter(_OperatorMixin):
             key = tuple(id(v) for v in values)
             cache = getattr(self, "_batched_cache", None)
             if cache is not None and cache[0] == key:
-                return cache[2]
-            out = self.batched_forward(values)
-            self._batched_cache = (key, values, out)
+                out = cache[2]
+            else:
+                out = self.batched_forward(values)
+                self._batched_cache = (key, values, out)
+            if fcache is not None:
+                fcache[self.name] = out
             return out
         cache = getattr(model, "_forward_cache", None) if model is not None else None
         if cache is not None and self.name in cache:

@@ -1178,6 +1178,13 @@ class _DenseExactGP(ExactGP):
         The noise variance of observation ``i`` gets the diagonal entry ``i``
         of the sensitivity (summed for a scalar noise variance).
         """
+        return self.log_pdf_and_param_grads(x)[1]
+
+    def log_pdf_and_grad(self, x):
+        parts = self._components(x)
+        return _finish(parts["log_probability"], parts["batched"]), _finish(-parts["alpha"], parts["batched"])
+
+    def log_pdf_and_param_grads(self, x):
         parts = self._components(x)
         context, factor, alpha, jitter_info = parts["context"], parts["factor"], parts["alpha"], parts["jitter_info"]
         inverse = torch.cholesky_inverse(factor)
@@ -1204,7 +1211,7 @@ class _DenseExactGP(ExactGP):
             alpha.dtype, alpha.device, input_node=inputs if learnable_inputs else None,
             input_shape=_parameter_shape(context, inputs) if learnable_inputs else None,
         )
-        return _finish(gradients, parts["batched"])
+        return _finish(parts["log_probability"], parts["batched"]), _finish(gradients, parts["batched"])
 
     def _prior_latent(self, n_samples):
         """Prior draws ``(n_samples, n)`` of the latent function at the current inputs."""
@@ -1435,6 +1442,15 @@ class _SparseExactGP(ExactGP):
 
         With ``n_outputs`` the mean terms use ``Σ_r α_r``.
         """
+        return self.log_pdf_and_param_grads(x)[1]
+
+    def log_pdf_and_grad(self, x):
+        parts = self._components(x)
+        alpha = parts["alpha"]
+        grad = -alpha if self.n_outputs is not None else -alpha.squeeze(-2)
+        return _finish(parts["log_probability"], parts["batched"]), _finish(grad, parts["batched"])
+
+    def log_pdf_and_param_grads(self, x):
         parts = self._components(x)
         context, x_values, z = parts["context"], parts["x"], parts["z"]
         noise, alpha, kernel_values = parts["noise"], parts["alpha"], parts["kernel_values"]
@@ -1484,7 +1500,7 @@ class _SparseExactGP(ExactGP):
             alpha.dtype, alpha.device, input_node=self.inputs if learnable_inputs else None, input_shape=input_shape,
         )
 
-        return _finish(gradients, parts["batched"])
+        return _finish(parts["log_probability"], parts["batched"]), _finish(gradients, parts["batched"])
 
     def _prior_latent(self, n_samples):
         """Draws from the approximate prior ``Normal(m(X), Q_nn + Λ - σ² I)`` of the latent function.
