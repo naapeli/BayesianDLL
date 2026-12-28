@@ -56,6 +56,8 @@ def _clear_det_caches(model):
             det._batched_cache = None
         if hasattr(det, "_batched_raw_cache"):
             det._batched_raw_cache = None
+        det.__dict__.pop("_last_batched_pieces", None)
+        det.__dict__.pop("_basis_cache", None)
 
 
 def _is_traceable_model(model, param_names, random_terms, observed_terms):

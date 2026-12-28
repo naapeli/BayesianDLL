@@ -109,15 +109,19 @@ def find_map(model: Model, lr=1e-2, epochs=100, betas=(0.9, 0.999), callback_fre
 
     compiled = None
     if epochs >= 5 and param_names:
-        from .._compiled import CompiledEvaluator
-        compiled = CompiledEvaluator(
-            model,
-            param_names,
-            list(model.params.values()) + list(model.enumerated_params.values()),
-            list(model.observed_params.values()),
-            packed=False,
-            batched=False,
-        )
+        comp_key = ("map", tuple(param_names))
+        compiled = model._compiled_evaluators.get(comp_key)
+        if compiled is None:
+            from .._compiled import CompiledEvaluator
+            compiled = CompiledEvaluator(
+                model,
+                param_names,
+                list(model.params.values()) + list(model.enumerated_params.values()),
+                list(model.observed_params.values()),
+                packed=False,
+                batched=False,
+            )
+            model._compiled_evaluators[comp_key] = compiled
 
     for epoch in range(epochs):
         t += 1

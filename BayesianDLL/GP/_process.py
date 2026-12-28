@@ -526,7 +526,7 @@ class LatentGP(DeterministicParameter):
         model_inputs = self._model_inputs(inputs, latent, inducing_points, mean)
 
         def forward(*values):
-            return self._batched_function(values, [False] * len(values))[0][0]
+            return self._batched_function_cached(values, [False] * len(values))[0][0]
 
         def vjp(cotangent, *values):
             flags = [False] * len(values)
@@ -560,9 +560,19 @@ class LatentGP(DeterministicParameter):
         """The standard normal latent parameter created when ``latent`` is not given."""
         return RandomParameter(latent_name or f"{name}_white", Normal(0.0, 1.0), shape=n)
 
+    def _batched_function_cached(self, values, flags):
+        key = (tuple(id(v) for v in values), tuple(flags))
+        cached = self.__dict__.get("_last_batched_pieces")
+        if cached is not None and cached[0] == key:
+            return cached[2], cached[3]
+        f, pieces = self._batched_function(values, flags)
+        if pieces is not None:
+            self.__dict__["_last_batched_pieces"] = (key, tuple(values), f, pieces)
+        return f, pieces
+
     # -- vectorized chains -------------------------------------------------
     def batched_forward(self, input_values):
-        f, _ = self._batched_function(input_values, self._batched_flags())
+        f, _ = self._batched_function_cached(input_values, self._batched_flags())
         return _expand_batch(f, self.owner_model.n_chains)
 
     def batched_vjp(self, cotangent, input_values):
@@ -688,7 +698,7 @@ class _DenseLatentGP(LatentGP):
         return f, (context, x, z, kernel_values, factor, jitter_info, raw)
 
     def _batched_vjp(self, cotangent, values, flags):
-        _, (context, x, z, kernel_values, factor, jitter_info, raw) = self._batched_function(values, flags)
+        _, (context, x, z, kernel_values, factor, jitter_info, raw) = self._batched_function_cached(values, flags)
         cotangent = cotangent.reshape(cotangent.shape[0], -1).to(dtype=z.dtype)
         projected = (factor.transpose(-2, -1) @ cotangent.unsqueeze(-1)).squeeze(-1)  # Lᵀ ḡ
         latent = self.inputs[1]
@@ -1996,7 +2006,7 @@ class _SparseLatentGP(LatentGP):
         return f, (context, x, z, v, kernel_values, k_mn, factor, jitter_info, a, raw)
 
     def _batched_vjp(self, cotangent, values, flags):
-        _, (context, x, z, v, kernel_values, k_mn, factor, jitter_info, a, raw) = self._batched_function(values, flags)
+        _, (context, x, z, v, kernel_values, k_mn, factor, jitter_info, a, raw) = self._batched_function_cached(values, flags)
         g = cotangent.reshape(cotangent.shape[0], -1).to(dtype=v.dtype)
 
         def shape_of(node, value):
@@ -2083,13 +2093,22 @@ class _HilbertBasisScale(DeterministicParameter):
         self._kernel_parameters = list(kernel.parameters)
 
         def forward(*values):
-            return self._batched_function(values, [False] * len(values))[0][0]
+            return self._batched_function_cached(values, [False] * len(values))[0][0]
 
         def vjp(cotangent, *values):
             flags = [False] * len(values)
             return _finish(self._batched_vjp(_as_tensor(cotangent).unsqueeze(0), values, flags), False)
 
         super().__init__(name, forward, None, list(self._kernel_parameters), vjp_func=vjp)
+
+    def _batched_function_cached(self, values, flags):
+        key = (tuple(id(v) for v in values), tuple(flags))
+        cached = self.__dict__.get("_last_batched_pieces")
+        if cached is not None and cached[0] == key:
+            return cached[2], cached[3]
+        root, pieces = self._batched_function(values, flags)
+        self.__dict__["_last_batched_pieces"] = (key, tuple(values), root, pieces)
+        return root, pieces
 
     def _batched_function(self, values, flags):
         context = _BatchContext({id(node): bool(flag) for node, flag in zip(self.inputs, flags)})
@@ -2100,7 +2119,7 @@ class _HilbertBasisScale(DeterministicParameter):
         return root, (context, kernel_values, frequencies, root)
 
     def _batched_vjp(self, cotangent, values, flags):
-        _, (context, kernel_values, frequencies, root) = self._batched_function(values, flags)
+        _, (context, kernel_values, frequencies, root) = self._batched_function_cached(values, flags)
 
         def shape_of(node):
             value = _as_tensor(values[self.inputs.index(node)])
@@ -2113,7 +2132,7 @@ class _HilbertBasisScale(DeterministicParameter):
         return grads
 
     def batched_forward(self, input_values):
-        root, _ = self._batched_function(input_values, self._batched_flags())
+        root, _ = self._batched_function_cached(input_values, self._batched_flags())
         return _expand_batch(root, self.owner_model.n_chains)
 
     def batched_vjp(self, cotangent, input_values):
@@ -2232,7 +2251,7 @@ class _HilbertLatentGP(LatentGP):
             else:
                 values = torch.sin(angle) / boundary.sqrt()
             result = values if result is None else (result.unsqueeze(-1) * values.unsqueeze(-2)).flatten(-2)
-        if feature is None:
+        if feature is None and not torch.jit.is_tracing():
             self._basis_cache = (x.detach().clone(), result.detach())
         return result
 
@@ -2260,7 +2279,7 @@ class _HilbertLatentGP(LatentGP):
         return f, (context, x, z, kernel_values, frequencies, root, weights, basis, raw)
 
     def _batched_vjp(self, cotangent, values, flags):
-        _, (context, x, z, kernel_values, frequencies, root, weights, basis, raw) = self._batched_function(values, flags)
+        _, (context, x, z, kernel_values, frequencies, root, weights, basis, raw) = self._batched_function_cached(values, flags)
         g = cotangent.reshape(cotangent.shape[0], -1).to(dtype=z.dtype)
 
         def shape_of(node):
