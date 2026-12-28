@@ -503,6 +503,7 @@ class SamplingBlock:
         # so a model that is broken everywhere still raises immediately.
         numerical_errors = (ValueError, RuntimeError, OverflowError, ZeroDivisionError)
         self._evaluated = False
+        self._compiled = None
 
         if self.sampler_type == "elliptical_slice":
             _validate_ess_block(model, self.param_names)
@@ -572,6 +573,22 @@ class SamplingBlock:
                     return torch.cat(grads, dim=0)
 
                 def value_and_gradient(theta_flat):
+                    if self._evaluated:
+                        if self._compiled is None:
+                            from .._compiled import CompiledEvaluator
+                            self._compiled = CompiledEvaluator(
+                                self.model,
+                                self.param_names,
+                                self._random_terms,
+                                self._observed_terms,
+                                nodes=self._grad_nodes,
+                                packed=True,
+                                slices=self.slices,
+                                batched=False,
+                            )
+                        res = self._compiled(theta_flat)
+                        if res is not None:
+                            return res
                     self.unpack_and_set(theta_flat)
                     if not self._evaluated:
                         lp, grads_dict = self.model._value_and_grad_of_terms(

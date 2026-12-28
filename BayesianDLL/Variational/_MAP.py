@@ -91,35 +91,69 @@ def find_map(model: Model, lr=1e-2, epochs=100, betas=(0.9, 0.999), callback_fre
         and final log probability.
     """
     model._capture_training_data()
+    if not model._compiled:
+        model.compile()
     history = []
 
+    param_names = list(model.params.keys())
     m = {}
     v = {}
+    u = {}
     t = 0
 
-    for name, param in model.params.items():
-        m[name] = torch.zeros_like(param.unconstrained_value)
-        v[name] = torch.zeros_like(param.unconstrained_value)
+    for name in param_names:
+        val = model.params[name].unconstrained_value
+        m[name] = torch.zeros_like(val)
+        v[name] = torch.zeros_like(val)
+        u[name] = val
+
+    compiled = None
+    if epochs >= 5 and param_names:
+        from .._compiled import CompiledEvaluator
+        compiled = CompiledEvaluator(
+            model,
+            param_names,
+            list(model.params.values()) + list(model.enumerated_params.values()),
+            list(model.observed_params.values()),
+            packed=False,
+            batched=False,
+        )
 
     for epoch in range(epochs):
         t += 1
 
-        if epoch % callback_frequency == 0:
-            logp, grads = model.log_prob_and_grad()
-            history.append(logp.item())
-            if verbose:
-                print(f"Epoch: {epoch + 1} - Log_prob: {logp.item():.2f}")
+        res = None
+        if epoch >= 1 and compiled is not None:
+            res = compiled(*(u[name] for name in param_names))
+        if res is not None:
+            logp, grads = res
+            if epoch % callback_frequency == 0:
+                history.append(logp.item())
+                if verbose:
+                    print(f"Epoch: {epoch + 1} - Log_prob: {logp.item():.2f}")
         else:
-            grads = model.joint_grad_log_prob()
+            for name in param_names:
+                model.params[name].set_unconstrained_value(u[name])
+            if epoch % callback_frequency == 0:
+                logp, grads = model.log_prob_and_grad()
+                history.append(logp.item())
+                if verbose:
+                    print(f"Epoch: {epoch + 1} - Log_prob: {logp.item():.2f}")
+            else:
+                grads = model.joint_grad_log_prob()
 
-        for name, param in model.params.items():
+        b1_corr = 1 - betas[0] ** t
+        b2_corr = 1 - betas[1] ** t
+        for name in param_names:
             grad = grads[name]
             m[name] = betas[0] * m[name] + (1 - betas[0]) * grad
             v[name] = betas[1] * v[name] + (1 - betas[1]) * grad.pow(2)
-            m_hat = m[name] / (1 - betas[0] ** t)
-            v_hat = v[name] / (1 - betas[1] ** t)
-            new_unconstrained_value = param.unconstrained_value + lr * m_hat / (torch.sqrt(v_hat) + 1e-8)
-            param.set_unconstrained_value(new_unconstrained_value)
+            m_hat = m[name] / b1_corr
+            v_hat = v[name] / b2_corr
+            u[name] = u[name] + lr * m_hat / (torch.sqrt(v_hat) + 1e-8)
+
+    for name in param_names:
+        model.params[name].set_unconstrained_value(u[name])
 
     final_logp = model.model_log_prob().item()
     mode = {

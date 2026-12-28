@@ -220,6 +220,8 @@ def _project(vectors, r):
 def low_rank_velocity(r, metric):
     """``M^-1 r`` for a :class:`LowRankMetric` and momenta ``r`` ``(..., d)`` in ``O(d k)``."""
     q = metric.scale * r
+    if metric.vectors.shape[-1] == 0:
+        return metric.scale * q
     correction = (metric.vectors @ ((metric.values - 1.0) * _project(metric.vectors, q)).unsqueeze(-1)).squeeze(-1)
     return metric.scale * (q + correction)
 
@@ -231,6 +233,8 @@ def low_rank_momentum(z, metric):
     ``U`` the square of the middle factor is ``I + U (Lambda^-1 - I) U^T``,
     so ``r`` has covariance ``M``, the inverse of the inverse metric.
     """
+    if metric.vectors.shape[-1] == 0:
+        return z / metric.scale
     correction = (metric.vectors @ ((metric.values.rsqrt() - 1.0) * _project(metric.vectors, z)).unsqueeze(-1)).squeeze(-1)
     return (z + correction) / metric.scale
 

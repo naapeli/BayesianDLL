@@ -476,6 +476,33 @@ def estimate_elbo(model, pieces, n_samples, scales=None, baseline_owner=None, kl
         if hasattr(piece, "constrained_gradient_names"):
             constrained_names.update(piece.constrained_gradient_names())
 
+    can_compile = bool(names) and not constrained_names and not annealed and not model._enumeration_groups
+    all_group_pieces = all(type(p).__name__ == "GroupPiece" for p in pieces)
+    compiled_eval = None
+    if can_compile:
+        if not model._compiled:
+            model.compile()
+        scales_key = tuple(sorted((k, float(v)) for k, v in (scales or {}).items()))
+        comp_key = ("elbo", tuple(names), scales_key)
+        entry = model._compiled_evaluators.get(comp_key)
+        if entry is None:
+            # Wait one call before compiling so one-shot estimate_elbo calls don't pay trace overhead.
+            model._compiled_evaluators[comp_key] = "seen"
+        elif entry == "seen":
+            from .._compiled import CompiledEvaluator
+            compiled_eval = CompiledEvaluator(
+                model,
+                names,
+                list(model.params.values()) + list(model.enumerated_params.values()),
+                list(model.observed_params.values()),
+                scales=scales,
+                packed=False,
+                batched=False,
+            )
+            model._compiled_evaluators[comp_key] = compiled_eval
+        else:
+            compiled_eval = entry
+
     values, signals = [], []
     for i in range(n_samples):
         eta, log_jacobian = {}, 0.0
@@ -487,42 +514,63 @@ def estimate_elbo(model, pieces, n_samples, scales=None, baseline_owner=None, kl
                     values_i, jacobian_i = piece.to_model(i)
                 eta.update(values_i)
                 log_jacobian = log_jacobian + jacobian_i
-            with model.temporarily_set_many(eta), model._cached_forward():
-                if names and not scales and not constrained_names:
-                    log_p, model_grads = model.log_prob_and_grad(names)
-                else:
-                    log_p = scaled_log_joint(model, scales)
-                    model_grads = scaled_log_joint_grad(model, names, scales, constrained_names=constrained_names) if names else {}
+
+            compiled_res = None
+            if (
+                all_group_pieces
+                and compiled_eval is not None
+                and not compiled_eval._ext_params
+                and len(eta) == len(names)
+            ):
+                compiled_res = compiled_eval(*(eta[n] for n in names))
+            if compiled_res is not None:
+                log_p, model_grads = compiled_res
                 tempered = log_p
-                if annealed:
-                    # log p(theta) + log p(y | theta) / w and its gradient,
-                    # scaling local latent prior terms consistently with scales.
-                    log_prior = model._log_prob_of_terms(prior_parameters, [])
-                    for name, scale in (scales or {}).items():
-                        if name in prior_names:
-                            param = model.params[name]
-                            log_prior = log_prior + (scale - 1) * param.distribution._log_prob_unconstrained(param.unconstrained_value)
-                    tempered = log_prior + (log_p - log_prior) / kl_weight
-                    if names:
-                        prior_grads = model._reverse_pass(names, active_terms=prior_names, constrained_names=constrained_names)
-                        if scales:
-                            by_scale = {}
-                            for name, scale in scales.items():
-                                if name in prior_names:
-                                    by_scale.setdefault(scale, set()).add(name)
-                            for scale, terms in by_scale.items():
-                                extra = model._reverse_pass(names, active_terms=terms, constrained_names=constrained_names)
-                                for name in names:
-                                    prior_grads[name] = prior_grads[name] + (scale - 1) * extra[name]
-                        model_grads = {
-                            name: prior_grads[name] + (model_grads[name] - prior_grads[name]) / kl_weight
-                            for name in names
-                        }
-                for piece in pieces:
-                    if getattr(piece, "_supports_local_scales", False):
-                        piece.in_model(i, model_grads, scales=scales)
+            else:
+                with model.temporarily_set_many(eta), model._cached_forward():
+                    if (
+                        compiled_eval is not None
+                        and not compiled_eval._ext_params
+                        and len(eta) == len(names)
+                    ):
+                        compiled_res = compiled_eval(*(eta[n] for n in names))
+                    if compiled_res is not None:
+                        log_p, model_grads = compiled_res
+                    elif names and not scales and not constrained_names:
+                        log_p, model_grads = model.log_prob_and_grad(names)
                     else:
-                        piece.in_model(i, model_grads)
+                        log_p = scaled_log_joint(model, scales)
+                        model_grads = scaled_log_joint_grad(model, names, scales, constrained_names=constrained_names) if names else {}
+                    tempered = log_p
+                    if annealed:
+                        # log p(theta) + log p(y | theta) / w and its gradient,
+                        # scaling local latent prior terms consistently with scales.
+                        log_prior = model._log_prob_of_terms(prior_parameters, [])
+                        for name, scale in (scales or {}).items():
+                            if name in prior_names:
+                                param = model.params[name]
+                                log_prior = log_prior + (scale - 1) * param.distribution._log_prob_unconstrained(param.unconstrained_value)
+                        tempered = log_prior + (log_p - log_prior) / kl_weight
+                        if names:
+                            prior_grads = model._reverse_pass(names, active_terms=prior_names, constrained_names=constrained_names)
+                            if scales:
+                                by_scale = {}
+                                for name, scale in scales.items():
+                                    if name in prior_names:
+                                        by_scale.setdefault(scale, set()).add(name)
+                                for scale, terms in by_scale.items():
+                                    extra = model._reverse_pass(names, active_terms=terms, constrained_names=constrained_names)
+                                    for name in names:
+                                        prior_grads[name] = prior_grads[name] + (scale - 1) * extra[name]
+                            model_grads = {
+                                name: prior_grads[name] + (model_grads[name] - prior_grads[name]) / kl_weight
+                                for name in names
+                            }
+                    for piece in pieces:
+                        if getattr(piece, "_supports_local_scales", False):
+                            piece.in_model(i, model_grads, scales=scales)
+                        else:
+                            piece.in_model(i, model_grads)
         finally:
             for piece in pieces:
                 piece.release(i)

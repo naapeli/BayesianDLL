@@ -334,6 +334,7 @@ class Model:
         self._topo_order: list[str] = []
         self._rev_topo_plan: tuple = ()
         self._dist_deps_cache: dict[int, set[str]] = {}
+        self._compiled_evaluators: dict = {}
         # Batched (vectorized chains) evaluation; see BayesianDLL._batching.
         self.n_chains = None
         self._batch_mode = None
@@ -433,6 +434,7 @@ class Model:
 
         self._topo_order = topo_order
         self._dist_deps_cache = {}
+        self._compiled_evaluators = {}
         rev_plan = []
         for node_name in reversed(topo_order):
             if node_name in self.observed_params:

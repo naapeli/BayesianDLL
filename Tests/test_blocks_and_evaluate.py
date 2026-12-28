@@ -320,3 +320,110 @@ def test_fused_distribution_and_model_log_prob_and_grad_parity():
     ref_gp = gp_model.joint_grad_log_prob()
     for name in ref_gp:
         torch.testing.assert_close(g_gp[name], ref_gp[name], atol=1e-12, rtol=1e-12)
+
+
+def test_compiled_evaluator_parity_dynamic_inputs_and_fallback():
+    from BayesianDLL import Data, DeterministicParameter, Model, ObservedParameter, RandomParameter
+    from BayesianDLL.Deterministic import SiLU
+    from BayesianDLL.Distributions import HalfNormal, Normal
+    from BayesianDLL.Samplers._vectorized import VectorizedBlock
+    from BayesianDLL.TimeSeries import SARIMA
+    from BayesianDLL._compiled import CompiledEvaluator
+
+    torch.manual_seed(0)
+    X1 = torch.randn(20, 2)
+    y1 = torch.sin(X1[:, 0]) + 0.2 * X1[:, 1]
+    with Model() as m:
+        xd = Data("X", X1)
+        w1 = RandomParameter("w1", Normal(0.0, 1.0), shape=(2, 6))
+        b1 = RandomParameter("b1", Normal(0.0, 1.0), shape=(6,))
+        w2 = RandomParameter("w2", Normal(0.0, 1.0), shape=(6,))
+        b2 = RandomParameter("b2", Normal(0.0, 1.0))
+        h = SiLU("h", xd @ w1 + b1)
+        mu = h @ w2 + b2
+        sigma = RandomParameter("sigma", HalfNormal(1.0))
+        obs = ObservedParameter("y", Normal(mu, sigma), y1)
+
+    m.compile()
+    # 1. Batched packed compiled evaluator matches eager and tracks Data.set_value & obs updates
+    with m.batched(3):
+        blk = VectorizedBlock(m, list(m.params), "nuts")
+        th = torch.randn(3, blk.total_dim) * 0.3
+        # Preserve global RNG across compilation
+        torch.manual_seed(999)
+        expected_rand = torch.randn(5)
+        torch.manual_seed(999)
+        comp = CompiledEvaluator(
+            m, blk.param_names, blk._random_terms, blk._observed_terms,
+            nodes=blk._grad_nodes, packed=True, slices=blk.slices, batched=True,
+        )
+        res = comp(th)
+        assert res is not None
+        after_rand = torch.randn(5)
+        torch.testing.assert_close(after_rand, expected_rand)
+
+        # Update Data & Observed values with same shape -> must reflect new data without re-tracing!
+        X2 = torch.randn(20, 2)
+        y2 = torch.randn(20)
+        xd.set_value(X2)
+        obs.observed_values = y2
+        res2 = comp(th)
+        assert res2 is not None
+        blk.unpack_and_set(th)
+        lp_ref, g_ref_dict = m._value_and_grad_of_terms(
+            blk.param_names, blk._random_terms, blk._observed_terms, nodes=blk._grad_nodes
+        )
+        g_ref = torch.cat([g_ref_dict[n].reshape(3, -1) for n in blk.param_names], dim=1)
+        torch.testing.assert_close(res2[0], lp_ref, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(res2[1], g_ref, atol=1e-5, rtol=1e-5)
+
+        # Multi-block: external parameter updated outside block must NOT be frozen!
+        blk_sub = VectorizedBlock(m, ["w1", "b1", "w2", "b2"], "nuts")
+        comp_sub = CompiledEvaluator(
+            m, blk_sub.param_names, blk_sub._random_terms, blk_sub._observed_terms,
+            nodes=blk_sub._grad_nodes, packed=True, slices=blk_sub.slices, batched=True,
+        )
+        th_sub = torch.randn(3, blk_sub.total_dim) * 0.2
+        r_a = comp_sub(th_sub)
+        assert r_a is not None
+        # Move external parameter sigma
+        m.params["sigma"].set_unconstrained_value(torch.tensor([0.5, -0.4, 0.9]))
+        r_b = comp_sub(th_sub)
+        assert r_b is not None
+        blk_sub.unpack_and_set(th_sub)
+        lp_ref_b, g_ref_b = m._value_and_grad_of_terms(
+            blk_sub.param_names, blk_sub._random_terms, blk_sub._observed_terms, nodes=blk_sub._grad_nodes
+        )
+        g_ref_b_flat = torch.cat([g_ref_b[n].reshape(3, -1) for n in blk_sub.param_names], dim=1)
+        torch.testing.assert_close(r_b[0], lp_ref_b, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(r_b[1], g_ref_b_flat, atol=1e-5, rtol=1e-5)
+        assert not torch.allclose(r_a[0], r_b[0])
+
+    # 2. Custom Python data-dependent branch must fail parity check and cleanly fall back (return None)
+    with Model() as m_branch:
+        x = RandomParameter("x", Normal(0.0, 1.0))
+        def branch_fn(v):
+            return 2.0 * v if float(v.item()) >= 0.0 else -3.0 * v
+        def branch_vjp(g, v):
+            return {"x": (2.0 if float(v.item()) >= 0.0 else -3.0) * g}
+        d = DeterministicParameter("d", branch_fn, [x], vjp_func=branch_vjp)
+        ObservedParameter("y", Normal(d, 1.0), torch.tensor(0.5))
+    m_branch.compile()
+    comp_b = CompiledEvaluator(
+        m_branch, ["x"], list(m_branch.params.values()), list(m_branch.observed_params.values()),
+        packed=False, batched=False,
+    )
+    assert comp_b(torch.tensor(0.3)) is None
+
+    # 3. SARIMA skips tracing upfront cleanly
+    with Model() as m_ts:
+        ar = RandomParameter("ar", Normal(0.0, 0.3))
+        sc = RandomParameter("sc", HalfNormal(1.0))
+        ObservedParameter("y", SARIMA(ar=ar, scale=sc), torch.randn(30))
+    m_ts.compile()
+    comp_ts = CompiledEvaluator(
+        m_ts, ["ar", "sc"], list(m_ts.params.values()), list(m_ts.observed_params.values()),
+        packed=False, batched=False,
+    )
+    assert comp_ts._disabled is True
+    assert comp_ts(torch.tensor(0.1), torch.tensor(0.0)) is None

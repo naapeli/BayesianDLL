@@ -638,6 +638,8 @@ class VectorizedNUTS:
             depth = depth + active.to(dtype)
             forward = _uniform(n_chains, theta) < 0.5
             direction = torch.where(forward, 1.0, -1.0).to(dtype)
+            signed_step = direction * step_size
+            dir_col = direction.unsqueeze(-1)
             start = [_where(forward, p, m) for p, m in zip(plus, minus)]
             cursor = list(start)
             sub_active = active.clone()
@@ -647,7 +649,7 @@ class VectorizedNUTS:
             for n in range(2 ** j):
                 if not bool(sub_active.any()):
                     break
-                theta_n, r_n, grad_n, lp_n = self.leapfrog(cursor[0], cursor[1], cursor[2], direction * step_size)
+                theta_n, r_n, grad_n, lp_n = self.leapfrog(cursor[0], cursor[1], cursor[2], signed_step)
                 H = -lp_n + self._kinetic(r_n)
                 finite = torch.isfinite(H) & _finite_rows(grad_n) & _finite_rows(theta_n)
                 energy_error = torch.where(finite, H - H0, pos_inf)
@@ -661,10 +663,18 @@ class VectorizedNUTS:
                 # Progressive (multinomial) sampling within the subtree.
                 new_sub_log_w = torch.logaddexp(sub_log_w, log_w)
                 take = valid & (_log_uniform(n_chains, theta) < log_w - new_sub_log_w)
-                leaf = [theta_n, lp_n, grad_n, r_n]
-                sub_proposal = [_where(take, a, b) for a, b in zip(leaf, sub_proposal)]
-                sub_log_w = torch.where(valid, new_sub_log_w, sub_log_w)
-                cursor = [_where(valid, a, b) for a, b in zip([theta_n, r_n, grad_n], cursor)]
+                if bool(take.all()):
+                    sub_proposal = [theta_n, lp_n, grad_n, r_n]
+                elif bool(take.any()):
+                    leaf = [theta_n, lp_n, grad_n, r_n]
+                    sub_proposal = [_where(take, a, b) for a, b in zip(leaf, sub_proposal)]
+                if bool(valid.all()):
+                    sub_log_w = new_sub_log_w
+                    cursor = [theta_n, r_n, grad_n]
+                else:
+                    sub_log_w = torch.where(valid, new_sub_log_w, sub_log_w)
+                    if bool(valid.any()):
+                        cursor = [_where(valid, a, b) for a, b in zip([theta_n, r_n, grad_n], cursor)]
                 # U-turns of every sub-subtree that ends with this leaf.
                 level = 1
                 while level <= j:
@@ -677,21 +687,27 @@ class VectorizedNUTS:
                     size = 2 ** level
                     if (n + 1) % size == 0:
                         first_theta, first_r = checkpoints[level]
-                        # first leaf is the minus end when moving forward
-                        theta_minus = _where(forward, first_theta, theta_n)
-                        theta_plus = _where(forward, theta_n, first_theta)
-                        r_minus = _where(forward, first_r, r_n)
-                        r_plus = _where(forward, r_n, first_r)
-                        valid = valid & self._uturn_free(theta_minus, theta_plus, r_minus, r_plus)
+                        # delta = theta_plus - theta_minus = direction * (theta_n - first_theta);
+                        # checking both velocities is symmetric in (first_r, r_n).
+                        delta = (theta_n - first_theta) * dir_col
+                        uturn_ok = ((delta * self._velocity(first_r)).sum(-1) >= 0) & ((delta * self._velocity(r_n)).sum(-1) >= 0)
+                        valid = valid & uturn_ok
                     level += 1
                 sub_active = valid
             completed = active & sub_active
             # Extend the trajectory with the subtree's far end.
-            plus = [_where(active & forward, c, p) for c, p in zip(cursor, plus)]
-            minus = [_where(active & ~forward, c, m) for c, m in zip(cursor, minus)]
+            ext_plus = active & forward
+            if bool(ext_plus.any()):
+                plus = [_where(ext_plus, c, p) for c, p in zip(cursor, plus)]
+            ext_minus = active & ~forward
+            if bool(ext_minus.any()):
+                minus = [_where(ext_minus, c, m) for c, m in zip(cursor, minus)]
             # Biased progressive sampling between the old tree and the subtree.
             take = completed & (_log_uniform(n_chains, theta) < sub_log_w - log_w_tree)
-            proposal = [_where(take, a, b) for a, b in zip(sub_proposal, proposal)]
+            if bool(take.all()):
+                proposal = sub_proposal
+            elif bool(take.any()):
+                proposal = [_where(take, a, b) for a, b in zip(sub_proposal, proposal)]
             log_w_tree = torch.where(completed, torch.logaddexp(log_w_tree, sub_log_w), log_w_tree)
             active = completed & self._uturn_free(minus[0], plus[0], minus[1], plus[1])
 
