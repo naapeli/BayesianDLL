@@ -56,6 +56,8 @@ def _clear_det_caches(model):
             det._batched_cache = None
         if hasattr(det, "_batched_raw_cache"):
             det._batched_raw_cache = None
+        if hasattr(det, "_unbatched_cache"):
+            det._unbatched_cache = None
         det.__dict__.pop("_last_batched_pieces", None)
         det.__dict__.pop("_basis_cache", None)
 
@@ -188,6 +190,26 @@ class CompiledEvaluator:
 
     def _compile(self, sig, primary_tensors, ext_vals, data_vals, obs_vals):
         model = self.model
+        if self.batched and model.n_chains is None:
+            # Enter a temporary batched context for tracing (e.g. batched BBVI MC draws).
+            n_batch = primary_tensors[0].shape[0]
+            if not self.packed:
+                init_vals = {n: t.detach().clone() for n, t in zip(self.param_names, primary_tensors)}
+                for p, v in zip(self._ext_params, ext_vals):
+                    init_vals[p.name] = v.detach().clone()
+            else:
+                init_vals = None
+            try:
+                with model.batched(n_batch, values=init_vals):
+                    if model._batch_mode == "loop":
+                        self._cache[sig] = None
+                        return None
+                    ext_b = [p.unconstrained_value for p in self._ext_params]
+                    return self._compile(sig, primary_tensors, ext_b, data_vals, obs_vals)
+            except Exception:
+                self._cache[sig] = None
+                return None
+
         n_prim = len(primary_tensors)
         n_ext = len(ext_vals)
         n_data = len(data_vals)
@@ -251,6 +273,8 @@ class CompiledEvaluator:
                     lp_out = torch.as_tensor(lp, dtype=ref_dtype, device=ref_device)
                 return lp_out, flat
             lp_out = torch.as_tensor(lp, dtype=ref_dtype, device=ref_device)
+            if self.batched:
+                lp_out = lp_out.expand(n_chains)
             return (lp_out, *(grads[n] for n in self.param_names))
 
         # Save complete model state before tracing and probing

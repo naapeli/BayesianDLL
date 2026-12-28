@@ -146,15 +146,19 @@ def find_map(model: Model, lr=1e-2, epochs=100, betas=(0.9, 0.999), callback_fre
             else:
                 grads = model.joint_grad_log_prob()
 
-        b1_corr = 1 - betas[0] ** t
-        b2_corr = 1 - betas[1] ** t
+        step_size = lr / (1.0 - betas[0] ** t)
+        inv_sqrt_b2 = (1.0 - betas[1] ** t) ** -0.5
+        b1, b2 = betas
+        one_minus_b1 = 1.0 - b1
+        one_minus_b2 = 1.0 - b2
         for name in param_names:
             grad = grads[name]
-            m[name] = betas[0] * m[name] + (1 - betas[0]) * grad
-            v[name] = betas[1] * v[name] + (1 - betas[1]) * grad.pow(2)
-            m_hat = m[name] / b1_corr
-            v_hat = v[name] / b2_corr
-            u[name] = u[name] + lr * m_hat / (torch.sqrt(v_hat) + 1e-8)
+            m_t = m[name]
+            v_t = v[name]
+            m_t.mul_(b1).add_(grad, alpha=one_minus_b1)
+            v_t.mul_(b2).addcmul_(grad, grad, value=one_minus_b2)
+            denom = v_t.sqrt().mul_(inv_sqrt_b2).add_(1e-8)
+            u[name] = u[name] + step_size * (m_t / denom)
 
     for name in param_names:
         model.params[name].set_unconstrained_value(u[name])

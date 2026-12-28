@@ -690,15 +690,19 @@ class _DenseLatentGP(LatentGP):
                     "(posterior_predictive or predict)."
                 )
             return self._conditional_draw(values, context, x, z, kernel_values, raw), None
-        covariance = self.gp_kernel.batch_evaluate(x, x, kernel_values)
+        if not self._in_posterior_predictive and self._kernel_parameters:
+            covariance, kernel_derivs = self.gp_kernel.batch_evaluate_and_derivatives(x, x, kernel_values)
+        else:
+            covariance = self.gp_kernel.batch_evaluate(x, x, kernel_values)
+            kernel_derivs = None
         size = max(covariance.shape[0], z.shape[0])
         factor, jitter_info = batched_stable_cholesky(_expand_batch(covariance, size), jitter=self.gp_jitter)
         mean = _evaluate_mean(context, self.gp_mean, x, dtype, device, raw)
         f = mean + (factor @ z.unsqueeze(-1)).squeeze(-1)
-        return f, (context, x, z, kernel_values, factor, jitter_info, raw)
+        return f, (context, x, z, kernel_values, factor, jitter_info, raw, kernel_derivs)
 
     def _batched_vjp(self, cotangent, values, flags):
-        _, (context, x, z, kernel_values, factor, jitter_info, raw) = self._batched_function_cached(values, flags)
+        _, (context, x, z, kernel_values, factor, jitter_info, raw, kernel_derivs) = self._batched_function_cached(values, flags)
         cotangent = cotangent.reshape(cotangent.shape[0], -1).to(dtype=z.dtype)
         projected = (factor.transpose(-2, -1) @ cotangent.unsqueeze(-1)).squeeze(-1)  # Lᵀ ḡ
         latent = self.inputs[1]
@@ -714,7 +718,8 @@ class _DenseLatentGP(LatentGP):
             value = _as_tensor(values[self.inputs.index(node)])
             return tuple(value.shape[1:]) if context.is_batched(node) else tuple(value.shape)
 
-        for name, derivative in self.gp_kernel.batch_derivatives(x, x, kernel_values).items():
+        derivs = kernel_derivs if kernel_derivs is not None else self.gp_kernel.batch_derivatives(x, x, kernel_values)
+        for name, derivative in derivs.items():
             parameter = next(p for p in self._kernel_parameters if p.name == name)
             _accumulate(grads, name, _to_parameter_shape(_contract(covariance_cotangent, derivative), shape_of(parameter)))
         inputs_node = self.inputs[0]
@@ -1143,7 +1148,7 @@ class _DenseExactGP(ExactGP):
     def event_shape(self):
         return (_feature_count(self.inputs),)
 
-    def _components(self, observed):
+    def _components(self, observed, need_derivatives=False):
         context = _BatchContext()
         x_value = _as_tensor(_input_value(self.inputs))
         dtype = x_value.dtype if x_value.is_floating_point() else torch.get_default_dtype()
@@ -1156,7 +1161,11 @@ class _DenseExactGP(ExactGP):
                 f"Exact GP observations must contain one value per input ({n}); got {observed.numel()} values."
             )
         kernel_values = context.kernel_values(self.kernel, dtype, device)
-        covariance = self.kernel.batch_evaluate(x, x, kernel_values)
+        if need_derivatives:
+            covariance, kernel_derivs = self.kernel.batch_evaluate_and_derivatives(x, x, kernel_values)
+        else:
+            covariance = self.kernel.batch_evaluate(x, x, kernel_values)
+            kernel_derivs = None
         # (B, 1) for a scalar noise variance, (B, n) for one value per observation.
         noise, noise_shape = _batched_noise(context, self.noise_variance, dtype, device, (n,), "Exact GP")
         mean = _evaluate_mean(context, self.mean, x, dtype, device)
@@ -1170,8 +1179,9 @@ class _DenseExactGP(ExactGP):
         log_probability = -0.5 * ((residual * alpha).sum(-1) + log_det + n * math.log(2 * math.pi))
         batched = context.any([self.inputs, self.noise_variance, *self.mean.parameters, *self.kernel.parameters])
         return {
-            "context": context, "x": x, "kernel_values": kernel_values, "factor": factor, "jitter_info": jitter_info,
-            "alpha": alpha, "log_probability": log_probability, "batched": batched, "noise_shape": noise_shape,
+            "context": context, "x": x, "kernel_values": kernel_values, "kernel_derivs": kernel_derivs,
+            "factor": factor, "jitter_info": jitter_info, "alpha": alpha, "log_probability": log_probability,
+            "batched": batched, "noise_shape": noise_shape,
         }
 
     def log_pdf(self, x):
@@ -1195,14 +1205,15 @@ class _DenseExactGP(ExactGP):
         return _finish(parts["log_probability"], parts["batched"]), _finish(-parts["alpha"], parts["batched"])
 
     def log_pdf_and_param_grads(self, x):
-        parts = self._components(x)
+        parts = self._components(x, need_derivatives=True)
         context, factor, alpha, jitter_info = parts["context"], parts["factor"], parts["alpha"], parts["jitter_info"]
         inverse = torch.cholesky_inverse(factor)
         sensitivity = 0.5 * (alpha.unsqueeze(-1) * alpha.unsqueeze(-2) - inverse)
         sensitivity = _jitter_cotangent(jitter_info, sensitivity)
         gradients = {}
         x_values = parts["x"]
-        for name, derivative in self.kernel.batch_derivatives(x_values, x_values, parts["kernel_values"]).items():
+        derivs = parts["kernel_derivs"] if parts["kernel_derivs"] is not None else self.kernel.batch_derivatives(x_values, x_values, parts["kernel_values"])
+        for name, derivative in derivs.items():
             parameter = next(p for p in self.kernel.parameters if p.name == name)
             gradients[name] = _to_parameter_shape(_contract(sensitivity, derivative), _parameter_shape(context, parameter))
         inputs = self.inputs
@@ -1310,7 +1321,7 @@ class _SparseExactGP(ExactGP):
     def _learnable_inducing(self):
         return _is_named(self.inducing_points) and not isinstance(self.inducing_points, Data)
 
-    def _components(self, observed):
+    def _components(self, observed, need_derivatives=False):
         context = _BatchContext()
         x_value = self._training_inputs()
         dtype = x_value.dtype if x_value.is_floating_point() else torch.get_default_dtype()
@@ -1326,8 +1337,13 @@ class _SparseExactGP(ExactGP):
         mean = _evaluate_mean(context, self.mean, x, dtype, device)
         kernel_values = context.kernel_values(self.kernel, dtype, device)
 
-        k_mm = self.kernel.batch_evaluate(z, z, kernel_values)
-        k_mn = self.kernel.batch_evaluate(z, x, kernel_values)
+        if need_derivatives:
+            k_mm, inducing_derivs = self.kernel.batch_evaluate_and_derivatives(z, z, kernel_values)
+            k_mn, cross_derivs = self.kernel.batch_evaluate_and_derivatives(z, x, kernel_values)
+        else:
+            k_mm = self.kernel.batch_evaluate(z, z, kernel_values)
+            k_mn = self.kernel.batch_evaluate(z, x, kernel_values)
+            inducing_derivs = cross_derivs = None
         k_diag = self.kernel.batch_diag(x, kernel_values)
         size = max(k_mm.shape[0], k_mn.shape[0], k_diag.shape[0], noise.shape[0], mean.shape[0])
         k_mm, k_mn = _expand_batch(k_mm, size), _expand_batch(k_mn, size)
@@ -1363,8 +1379,8 @@ class _SparseExactGP(ExactGP):
         return {
             "context": context, "x": x, "z": z, "noise": noise, "noise_shape": noise_shape, "factor": factor,
             "jitter_info": jitter_info, "v": v, "lam": lam, "factor_b": factor_b, "alpha": alpha, "gap": gap,
-            "inverse_noise": inverse_noise, "kernel_values": kernel_values, "log_probability": log_probability,
-            "batched": batched,
+            "inverse_noise": inverse_noise, "kernel_values": kernel_values, "inducing_derivs": inducing_derivs,
+            "cross_derivs": cross_derivs, "log_probability": log_probability, "batched": batched,
         }
 
     def log_pdf(self, x):
@@ -1461,13 +1477,13 @@ class _SparseExactGP(ExactGP):
         return _finish(parts["log_probability"], parts["batched"]), _finish(grad, parts["batched"])
 
     def log_pdf_and_param_grads(self, x):
-        parts = self._components(x)
+        parts = self._components(x, need_derivatives=True)
         context, x_values, z = parts["context"], parts["x"], parts["z"]
         noise, alpha, kernel_values = parts["noise"], parts["alpha"], parts["kernel_values"]
         g_mn, g_mm, g_nn, omega = self._cotangents(parts)
 
-        cross = self.kernel.batch_derivatives(z, x_values, kernel_values)
-        inducing = self.kernel.batch_derivatives(z, z, kernel_values)
+        cross = parts["cross_derivs"] if parts["cross_derivs"] is not None else self.kernel.batch_derivatives(z, x_values, kernel_values)
+        inducing = parts["inducing_derivs"] if parts["inducing_derivs"] is not None else self.kernel.batch_derivatives(z, z, kernel_values)
         diagonal = self.kernel.batch_diag_derivatives(x_values, kernel_values) if g_nn is not None else {}
         gradients = {}
         for name in {**cross, **inducing, **diagonal}:
@@ -1995,18 +2011,23 @@ class _SparseLatentGP(LatentGP):
             z = context.inputs(self._fixed_inducing, dtype, device)
         raw = _raw_values(self.inputs, values)
         kernel_values = context.kernel_values(self.gp_kernel, dtype, device, raw)
-        k_mm = self.gp_kernel.batch_evaluate(z, z, kernel_values)
-        k_mn = self.gp_kernel.batch_evaluate(z, x, kernel_values)
+        if not self._in_posterior_predictive and self._kernel_parameters:
+            k_mm, inducing_derivs = self.gp_kernel.batch_evaluate_and_derivatives(z, z, kernel_values)
+            k_mn, cross_derivs = self.gp_kernel.batch_evaluate_and_derivatives(z, x, kernel_values)
+        else:
+            k_mm = self.gp_kernel.batch_evaluate(z, z, kernel_values)
+            k_mn = self.gp_kernel.batch_evaluate(z, x, kernel_values)
+            inducing_derivs = cross_derivs = None
         size = max(k_mm.shape[0], k_mn.shape[0], v.shape[0])
         factor, jitter_info = batched_stable_cholesky(_expand_batch(k_mm, size), jitter=self.gp_jitter)
         # a = L⁻ᵀ v, so that f = m(X) + K_nm a.
         a = torch.linalg.solve_triangular(factor.transpose(-2, -1), v.unsqueeze(-1), upper=True)
         mean = _evaluate_mean(context, self.gp_mean, x, dtype, device, raw)
         f = mean + (k_mn.transpose(-2, -1) @ a).squeeze(-1)
-        return f, (context, x, z, v, kernel_values, k_mn, factor, jitter_info, a, raw)
+        return f, (context, x, z, v, kernel_values, k_mn, factor, jitter_info, a, raw, inducing_derivs, cross_derivs)
 
     def _batched_vjp(self, cotangent, values, flags):
-        _, (context, x, z, v, kernel_values, k_mn, factor, jitter_info, a, raw) = self._batched_function_cached(values, flags)
+        _, (context, x, z, v, kernel_values, k_mn, factor, jitter_info, a, raw, inducing_derivs, cross_derivs) = self._batched_function_cached(values, flags)
         g = cotangent.reshape(cotangent.shape[0], -1).to(dtype=v.dtype)
 
         def shape_of(node, value):
@@ -2029,8 +2050,8 @@ class _SparseLatentGP(LatentGP):
         size = max(g_mn.shape[0], g_mm.shape[0])
         g_mn, g_mm = _expand_batch(g_mn, size), _expand_batch(g_mm, size)
 
-        cross = self.gp_kernel.batch_derivatives(z, x, kernel_values)
-        inducing = self.gp_kernel.batch_derivatives(z, z, kernel_values)
+        cross = cross_derivs if cross_derivs is not None else self.gp_kernel.batch_derivatives(z, x, kernel_values)
+        inducing = inducing_derivs if inducing_derivs is not None else self.gp_kernel.batch_derivatives(z, z, kernel_values)
         for name in {**cross, **inducing}:
             gradient = 0.0
             if name in cross:
@@ -2067,7 +2088,7 @@ class _SparseLatentGP(LatentGP):
 # ----------------------------------------------------------------------------
 
 
-def _accumulate_spectral_gradients(grads, kernel, parameters, frequencies, kernel_values, root, cotangent, shape_of):
+def _accumulate_spectral_gradients(grads, kernel, parameters, frequencies, kernel_values, root, cotangent, shape_of, spec_derivs=None):
     """Add the hyperparameter gradients of ``sqrt(S(ω))`` ``(B, M)`` for its cotangent ``(B, M)`` to ``grads``.
 
     ``d sqrt(S) = dS / (2 sqrt(S))``; a spectral density that underflows to zero contributes nothing.
@@ -2075,7 +2096,8 @@ def _accumulate_spectral_gradients(grads, kernel, parameters, frequencies, kerne
     positive = root > 0
     safe = torch.where(positive, root, torch.ones_like(root))
     spectral_cotangent = torch.where(positive, cotangent / (2.0 * safe), torch.zeros_like(cotangent))
-    for name, derivative in kernel.batch_spectral_density_derivatives(frequencies, kernel_values).items():
+    derivs = spec_derivs if spec_derivs is not None else kernel.batch_spectral_density_derivatives(frequencies, kernel_values)
+    for name, derivative in derivs.items():
         parameter = next(p for p in parameters if p.name == name)
         _accumulate(grads, name, _to_parameter_shape(_contract_diagonal(spectral_cotangent, derivative), shape_of(parameter)))
 
@@ -2115,11 +2137,12 @@ class _HilbertBasisScale(DeterministicParameter):
         frequencies = self._basis_frequencies
         raw = _raw_values(self.inputs, values)
         kernel_values = context.kernel_values(self.gp_kernel, frequencies.dtype, frequencies.device, raw)
-        root = self.gp_kernel.batch_spectral_density(frequencies, kernel_values).clamp_min(0.0).sqrt()  # (B, M)
-        return root, (context, kernel_values, frequencies, root)
+        density, spec_derivs = self.gp_kernel.batch_spectral_density_and_derivatives(frequencies, kernel_values)
+        root = density.clamp_min(0.0).sqrt()  # (B, M)
+        return root, (context, kernel_values, frequencies, root, spec_derivs)
 
     def _batched_vjp(self, cotangent, values, flags):
-        _, (context, kernel_values, frequencies, root) = self._batched_function_cached(values, flags)
+        _, (context, kernel_values, frequencies, root, spec_derivs) = self._batched_function_cached(values, flags)
 
         def shape_of(node):
             value = _as_tensor(values[self.inputs.index(node)])
@@ -2128,7 +2151,7 @@ class _HilbertBasisScale(DeterministicParameter):
         grads = {}
         cotangent = cotangent.reshape(cotangent.shape[0], -1).to(dtype=root.dtype)
         _accumulate_spectral_gradients(grads, self.gp_kernel, self._kernel_parameters, frequencies, kernel_values,
-                                       root, cotangent, shape_of)
+                                       root, cotangent, shape_of, spec_derivs=spec_derivs)
         return grads
 
     def batched_forward(self, input_values):
@@ -2266,20 +2289,25 @@ class _HilbertLatentGP(LatentGP):
             raise ValueError(f"LatentGP '{self.name}' has basis functions for {len(self.gp_n_basis)} input features; got {x.shape[-1]}.")
         raw = _raw_values(self.inputs, values)
         if self.gp_centred:
-            kernel_values = frequencies = root = None
+            kernel_values = frequencies = root = spec_derivs = None
             weights = z
         else:
             kernel_values = context.kernel_values(self.gp_kernel, dtype, device, raw)
             frequencies = self._basis_frequencies.to(dtype=dtype, device=device)
-            root = self.gp_kernel.batch_spectral_density(frequencies, kernel_values).clamp_min(0.0).sqrt()  # (B, M)
+            if not self._in_posterior_predictive and self._kernel_parameters:
+                density, spec_derivs = self.gp_kernel.batch_spectral_density_and_derivatives(frequencies, kernel_values)
+            else:
+                density = self.gp_kernel.batch_spectral_density(frequencies, kernel_values)
+                spec_derivs = None
+            root = density.clamp_min(0.0).sqrt()  # (B, M)
             weights = root * z
         basis = self._basis(x)
         mean = _evaluate_mean(context, self.gp_mean, x, dtype, device, raw)
         f = mean + (basis @ weights.unsqueeze(-1)).squeeze(-1)
-        return f, (context, x, z, kernel_values, frequencies, root, weights, basis, raw)
+        return f, (context, x, z, kernel_values, frequencies, root, weights, basis, raw, spec_derivs)
 
     def _batched_vjp(self, cotangent, values, flags):
-        _, (context, x, z, kernel_values, frequencies, root, weights, basis, raw) = self._batched_function_cached(values, flags)
+        _, (context, x, z, kernel_values, frequencies, root, weights, basis, raw, spec_derivs) = self._batched_function_cached(values, flags)
         g = cotangent.reshape(cotangent.shape[0], -1).to(dtype=z.dtype)
 
         def shape_of(node):
@@ -2292,7 +2320,7 @@ class _HilbertLatentGP(LatentGP):
         grads = {latent.name: latent_gradient.reshape(latent_gradient.shape[0], *shape_of(latent))}
         if not self.gp_centred:
             _accumulate_spectral_gradients(grads, self.gp_kernel, self._kernel_parameters, frequencies, kernel_values,
-                                           root, projected * z, shape_of)
+                                           root, projected * z, shape_of, spec_derivs=spec_derivs)
         inputs_node = self.inputs[0]
         learnable_inputs = _is_learnable(inputs_node)
         if learnable_inputs:

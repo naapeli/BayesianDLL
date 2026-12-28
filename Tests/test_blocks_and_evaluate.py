@@ -427,3 +427,122 @@ def test_compiled_evaluator_parity_dynamic_inputs_and_fallback():
     )
     assert comp_ts._disabled is True
     assert comp_ts(torch.tensor(0.1), torch.tensor(0.0)) is None
+
+
+def test_tier3_fused_distributions_kernels_and_batched_elbo():
+    from BayesianDLL import Model, ObservedParameter, RandomParameter
+    from BayesianDLL.Distributions import (
+        Beta, Categorical, Cauchy, Dirichlet, Exponential, Gamma, HalfCauchy,
+        HalfNormal, LKJCholesky, NegativeBinomial, Normal, Weibull,
+    )
+    from BayesianDLL.GP import Matern, Matern32, Matern52, Periodic, RBF, RationalQuadratic
+    from BayesianDLL.Variational import Guide
+    from BayesianDLL.Variational._ELBO import estimate_elbo
+    import BayesianDLL._compiled as comp
+
+    # 1. All newly fused continuous & discrete distributions
+    cont_cases = [
+        (Beta(2.3, 1.7), torch.tensor([0.2, 0.7], dtype=torch.float64)),
+        (Exponential(1.8), torch.tensor([0.3, 1.5], dtype=torch.float64)),
+        (Gamma(2.5, 1.3), torch.tensor([0.4, 2.1], dtype=torch.float64)),
+        (HalfCauchy(1.5), torch.tensor([0.2, 3.0], dtype=torch.float64)),
+        (Cauchy(0.4, 1.2), torch.tensor([-0.5, 2.0], dtype=torch.float64)),
+        (Weibull(1.7, 2.3), torch.tensor([0.5, 1.9], dtype=torch.float64)),
+        (Dirichlet(torch.tensor([1.5, 2.5, 0.8, 3.0], dtype=torch.float64)),
+         torch.tensor([0.2, 0.3, 0.1, 0.4], dtype=torch.float64)),
+        (LKJCholesky(4, eta=2.3),
+         LKJCholesky(4, eta=2.3).transform.inverse(torch.tensor([0.3, -0.4, 0.2, 0.5, -0.1, 0.6], dtype=torch.float64))),
+    ]
+    for dist, x in cont_cases:
+        lp, gx = dist.log_pdf_and_grad(x)
+        torch.testing.assert_close(lp, dist.log_pdf(x), atol=1e-12, rtol=1e-12)
+        torch.testing.assert_close(gx, dist.log_pdf_grad(x), atol=1e-12, rtol=1e-12)
+        lp2, pg = dist.log_pdf_and_param_grads(x)
+        torch.testing.assert_close(lp2, dist.log_pdf(x), atol=1e-12, rtol=1e-12)
+        for k, v in dist.log_pdf_param_grads(x).items():
+            torch.testing.assert_close(pg[k], v, atol=1e-12, rtol=1e-12)
+        z = dist.transform.forward(x)
+        ul, ug = dist._log_prob_and_grad_unconstrained(z)
+        torch.testing.assert_close(ul, dist._log_prob_unconstrained(z), atol=1e-12, rtol=1e-12)
+        torch.testing.assert_close(ug, dist._log_prob_grad_unconstrained(z), atol=1e-12, rtol=1e-12)
+
+    disc_cases = [
+        (NegativeBinomial(total_count=3.5, logits=torch.tensor([-0.3, 0.7], dtype=torch.float64)),
+         torch.tensor([0.0, 4.0], dtype=torch.float64)),
+        (NegativeBinomial(total_count=3.5, probs=torch.tensor([0.3, 0.6], dtype=torch.float64)),
+         torch.tensor([1.0, 2.0], dtype=torch.float64)),
+        (Categorical(logits=torch.tensor([[0.2, -0.5, 1.1], [-0.3, 0.4, 0.0]], dtype=torch.float64)),
+         torch.tensor([2, 0])),
+        (Categorical(probs=torch.tensor([[0.2, 0.5, 0.3], [0.1, 0.2, 0.7]], dtype=torch.float64)),
+         torch.tensor([1, 2])),
+    ]
+    for dist, x in disc_cases:
+        lp, pg = dist.log_pdf_and_param_grads(x)
+        torch.testing.assert_close(lp, dist.log_pdf(x), atol=1e-12, rtol=1e-12)
+        for k, v in dist.log_pdf_param_grads(x).items():
+            torch.testing.assert_close(pg[k], v, atol=1e-12, rtol=1e-12)
+
+    # 2. Fused GP kernels (spatial & spectral)
+    torch.manual_seed(0)
+    x1 = torch.randn(2, 8, 2, dtype=torch.float64)
+    x2 = torch.randn(2, 6, 2, dtype=torch.float64)
+    freqs = torch.linspace(0.1, 2.0, 10, dtype=torch.float64).reshape(5, 2)
+    with Model() as km:
+        ls = RandomParameter("ls", HalfNormal(1.0), shape=(2,))
+        var = RandomParameter("var", HalfNormal(1.0))
+        per = RandomParameter("per", HalfNormal(1.0))
+        alp = RandomParameter("alp", HalfNormal(1.0))
+        ls2 = RandomParameter("ls2", HalfNormal(1.0))
+        var2 = RandomParameter("var2", HalfNormal(1.0))
+    pv = {
+        "ls": torch.tensor([[0.7, 1.2], [1.1, 0.5]], dtype=torch.float64),
+        "var": torch.tensor([[1.3], [0.8]], dtype=torch.float64),
+        "per": torch.tensor([[2.1], [1.4]], dtype=torch.float64),
+        "alp": torch.tensor([[1.7], [0.9]], dtype=torch.float64),
+        "ls2": torch.tensor([[0.9], [1.5]], dtype=torch.float64),
+        "var2": torch.tensor([[0.6], [1.2]], dtype=torch.float64),
+    }
+    for k in [
+        RBF(ls, var), Periodic(ls, var, per), Matern(ls, var, nu=0.5),
+        Matern32(ls, var), Matern52(ls, var), RationalQuadratic(ls, var, alp),
+        RBF(ls, var) + Matern32(ls2, var2), RBF(ls, var) * Periodic(ls2, var2, per),
+    ]:
+        c1, d1 = k.batch_evaluate_and_derivatives(x1, x2, pv)
+        torch.testing.assert_close(c1, k.batch_evaluate(x1, x2, pv), atol=1e-12, rtol=1e-12)
+        d0 = k.batch_derivatives(x1, x2, pv)
+        for n in d0:
+            torch.testing.assert_close(d1[n], d0[n], atol=1e-12, rtol=1e-12)
+    for k in [RBF(ls, var), Matern52(ls, var), RBF(ls, var) + Matern32(ls2, var2)]:
+        s1, sd1 = k.batch_spectral_density_and_derivatives(freqs, pv)
+        torch.testing.assert_close(s1, k.batch_spectral_density(freqs, pv), atol=1e-12, rtol=1e-12)
+        sd0 = k.batch_spectral_density_derivatives(freqs, pv)
+        for n in sd0:
+            torch.testing.assert_close(sd1[n], sd0[n], atol=1e-12, rtol=1e-12)
+
+    # 3. Batched n_samples > 1 estimate_elbo matches sequential eager identically
+    torch.manual_seed(0)
+    X = torch.randn(25, 3)
+    y = X @ torch.tensor([0.5, -1.0, 0.3]) + 0.2 * torch.randn(25)
+    with Model() as vm:
+        w = RandomParameter("w", Normal(0.0, 2.0), shape=(3,))
+        sigma = RandomParameter("sigma", HalfNormal(1.0))
+        ObservedParameter("y", Normal(X @ w, sigma), y)
+    guide = Guide(vm, default_family="mean_field")
+    pieces = guide.validate(vm)
+    # Warm up so batched evaluator compiles on call 2
+    estimate_elbo(vm, pieces, n_samples=4)
+    torch.manual_seed(42)
+    elbo_batched, grads_batched = estimate_elbo(vm, pieces, n_samples=4)
+    assert any(k[0] == "elbo_batched" for k in vm._compiled_evaluators)
+    # Compare against eager (compilation disabled) with identical seed
+    orig = comp._is_traceable_model
+    try:
+        comp._is_traceable_model = lambda *a, **k: False
+        vm._compiled_evaluators.clear()
+        torch.manual_seed(42)
+        elbo_eager, grads_eager = estimate_elbo(vm, pieces, n_samples=4)
+    finally:
+        comp._is_traceable_model = orig
+    torch.testing.assert_close(elbo_batched, elbo_eager, atol=1e-5, rtol=1e-5)
+    for k in grads_eager:
+        torch.testing.assert_close(grads_batched[k], grads_eager[k], atol=1e-5, rtol=1e-5)

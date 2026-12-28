@@ -391,6 +391,17 @@ class Kernel(ABC):
         results = self._loop(lambda a, b, v: self.derivatives(a, b, parameter_values=v), x1, x2, parameter_values)
         return {name: torch.stack([r[name] for r in results]) for name in results[0]}
 
+    def batch_evaluate_and_derivatives(self, x1, x2, parameter_values):
+        """Return ``(batch_evaluate(...), batch_derivatives(...))`` in a single pass."""
+        return self.batch_evaluate(x1, x2, parameter_values), self.batch_derivatives(x1, x2, parameter_values)
+
+    def batch_spectral_density_and_derivatives(self, frequencies, parameter_values):
+        """Return ``(batch_spectral_density(...), batch_spectral_density_derivatives(...))`` in one pass."""
+        return (
+            self.batch_spectral_density(frequencies, parameter_values),
+            self.batch_spectral_density_derivatives(frequencies, parameter_values),
+        )
+
     def batch_diag(self, x, parameter_values, chunk_size=256):
         """``(B, N)`` diagonal from square blocks of at most ``chunk_size`` points."""
         if type(self).diag is not Kernel.diag:
@@ -606,6 +617,9 @@ class RBF(_StationaryDiagonal, Kernel):
         return self._geometry(x1, x2, parameter_values)[-1]
 
     def batch_derivatives(self, x1, x2, parameter_values):
+        return self.batch_evaluate_and_derivatives(x1, x2, parameter_values)[1]
+
+    def batch_evaluate_and_derivatives(self, x1, x2, parameter_values):
         value, lengthscale, variance, scaled_square, covariance = self._geometry(x1, x2, parameter_values)
         derivatives = {}
         if _is_named(self.lengthscale):
@@ -613,7 +627,7 @@ class RBF(_StationaryDiagonal, Kernel):
             derivatives[self.lengthscale.name] = _lengthscale_derivative(value, per_feature)
         if _is_named(self.variance):
             derivatives[self.variance.name] = _scalar_derivative(covariance / variance.reshape(-1, 1, 1))
-        return derivatives
+        return covariance, derivatives
 
     def batch_input_vjp(self, x1, x2, cotangent, parameter_values):
         _, lengthscale, _, _, covariance = self._geometry(x1, x2, parameter_values)
@@ -633,6 +647,9 @@ class RBF(_StationaryDiagonal, Kernel):
         return self._spectral(frequencies, parameter_values)[0]
 
     def batch_spectral_density_derivatives(self, frequencies, parameter_values):
+        return self.batch_spectral_density_and_derivatives(frequencies, parameter_values)[1]
+
+    def batch_spectral_density_and_derivatives(self, frequencies, parameter_values):
         density, value, lengthscale, variance, omega = self._spectral(frequencies, parameter_values)
         derivatives = {}
         if _is_named(self.lengthscale):
@@ -641,7 +658,7 @@ class RBF(_StationaryDiagonal, Kernel):
             derivatives[self.lengthscale.name] = _spectral_lengthscale_derivative(value, per_feature)
         if _is_named(self.variance):
             _accumulate_derivative(derivatives, self.variance.name, (density / variance.unsqueeze(-1)).unsqueeze(1))
-        return derivatives
+        return density, derivatives
 
 
 class Periodic(_StationaryDiagonal, Kernel):
@@ -692,6 +709,9 @@ class Periodic(_StationaryDiagonal, Kernel):
         return self._geometry(x1, x2, parameter_values)[-1]
 
     def batch_derivatives(self, x1, x2, parameter_values):
+        return self.batch_evaluate_and_derivatives(x1, x2, parameter_values)[1]
+
+    def batch_evaluate_and_derivatives(self, x1, x2, parameter_values):
         value, lengthscale, period, variance, _, distance, sine, covariance = self._geometry(x1, x2, parameter_values)
         lengthscale_view = _view(lengthscale, 4)
         derivatives = {}
@@ -707,7 +727,7 @@ class Periodic(_StationaryDiagonal, Kernel):
                 4.0 * sine * torch.cos(phase) * (torch.pi * distance / period_view.square()) / lengthscale_view.square()
             ).sum(dim=-1)
             derivatives[self.period.name] = _scalar_derivative(period_derivative)
-        return derivatives
+        return covariance, derivatives
 
     def batch_input_vjp(self, x1, x2, cotangent, parameter_values):
         r"""Input gradient of the periodic kernel.
@@ -803,8 +823,12 @@ class Matern(_StationaryDiagonal, Kernel):
         return variance.reshape(-1, 1, 1) * self._correlation(argument)
 
     def batch_derivatives(self, x1, x2, parameter_values):
+        return self.batch_evaluate_and_derivatives(x1, x2, parameter_values)[1]
+
+    def batch_evaluate_and_derivatives(self, x1, x2, parameter_values):
         value, lengthscale, variance, difference, scaled_distance, argument = self._geometry(x1, x2, parameter_values)
         correlation, slope = self._correlation(argument, derivative=True)
+        covariance = variance.reshape(-1, 1, 1) * correlation
         derivatives = {}
         if _is_named(self.lengthscale):
             radial = -self._radial(scaled_distance, slope)
@@ -818,7 +842,7 @@ class Matern(_StationaryDiagonal, Kernel):
             derivatives[self.lengthscale.name] = _lengthscale_derivative(value, per_feature)
         if _is_named(self.variance):
             derivatives[self.variance.name] = _scalar_derivative(correlation)
-        return derivatives
+        return covariance, derivatives
 
     def batch_input_vjp(self, x1, x2, cotangent, parameter_values):
         """Coincident points contribute zero (for ``ν = 1/2`` the derivative at zero distance is not defined)."""
@@ -847,6 +871,9 @@ class Matern(_StationaryDiagonal, Kernel):
         return self._spectral(frequencies, parameter_values)[0]
 
     def batch_spectral_density_derivatives(self, frequencies, parameter_values):
+        return self.batch_spectral_density_and_derivatives(frequencies, parameter_values)[1]
+
+    def batch_spectral_density_and_derivatives(self, frequencies, parameter_values):
         density, value, lengthscale, variance, omega, base = self._spectral(frequencies, parameter_values)
         derivatives = {}
         if _is_named(self.lengthscale):
@@ -856,7 +883,7 @@ class Matern(_StationaryDiagonal, Kernel):
             derivatives[self.lengthscale.name] = _spectral_lengthscale_derivative(value, per_feature)
         if _is_named(self.variance):
             _accumulate_derivative(derivatives, self.variance.name, (density / variance.unsqueeze(-1)).unsqueeze(1))
-        return derivatives
+        return density, derivatives
 
 
 class Matern32(Matern):
@@ -940,6 +967,9 @@ class RationalQuadratic(_StationaryDiagonal, Kernel):
         return self._geometry(x1, x2, parameter_values)[-1]
 
     def batch_derivatives(self, x1, x2, parameter_values):
+        return self.batch_evaluate_and_derivatives(x1, x2, parameter_values)[1]
+
+    def batch_evaluate_and_derivatives(self, x1, x2, parameter_values):
         value, lengthscale, variance, alpha, scaled_square, squared_distance, base, covariance = self._geometry(
             x1, x2, parameter_values
         )
@@ -952,7 +982,7 @@ class RationalQuadratic(_StationaryDiagonal, Kernel):
         if _is_named(self.alpha):
             alpha_derivative = covariance * (squared_distance / (2.0 * alpha * base) - torch.log(base))
             derivatives[self.alpha.name] = _scalar_derivative(alpha_derivative)
-        return derivatives
+        return covariance, derivatives
 
     def batch_input_vjp(self, x1, x2, cotangent, parameter_values):
         _, lengthscale, _, _, _, _, base, covariance = self._geometry(x1, x2, parameter_values)
@@ -1225,6 +1255,16 @@ class SumKernel(Kernel):
                 derivatives[name] = derivatives[name] + derivative if name in derivatives else derivative
         return derivatives
 
+    def batch_evaluate_and_derivatives(self, x1, x2, parameter_values):
+        total = None
+        derivatives = {}
+        for kernel in self.kernels:
+            val, k_derivs = _batch_evaluate_and_derivatives_kernel(kernel, x1, x2, parameter_values)
+            total = val if total is None else total + val
+            for name, derivative in k_derivs.items():
+                derivatives[name] = derivatives[name] + derivative if name in derivatives else derivative
+        return total, derivatives
+
     def batch_input_vjp(self, x1, x2, cotangent, parameter_values):
         return sum(_batch_kernel_input_vjp(kernel, x1, x2, cotangent, parameter_values) for kernel in self.kernels)
 
@@ -1247,6 +1287,16 @@ class SumKernel(Kernel):
             for name, derivative in kernel.batch_spectral_density_derivatives(frequencies, parameter_values).items():
                 _accumulate_derivative(derivatives, name, derivative)
         return derivatives
+
+    def batch_spectral_density_and_derivatives(self, frequencies, parameter_values):
+        total = None
+        derivatives = {}
+        for kernel in self._spectral_parts():
+            val, k_derivs = kernel.batch_spectral_density_and_derivatives(frequencies, parameter_values)
+            total = val if total is None else total + val
+            for name, derivative in k_derivs.items():
+                _accumulate_derivative(derivatives, name, derivative)
+        return total, derivatives
 
 
 class ProductKernel(Kernel):
@@ -1281,12 +1331,26 @@ class ProductKernel(Kernel):
         return others
 
     def batch_derivatives(self, x1, x2, parameter_values):
+        return self.batch_evaluate_and_derivatives(x1, x2, parameter_values)[1]
+
+    def batch_evaluate_and_derivatives(self, x1, x2, parameter_values):
+        pairs = [_batch_evaluate_and_derivatives_kernel(kernel, x1, x2, parameter_values) for kernel in self.kernels]
+        values = [p[0] for p in pairs]
+        total = None
+        for val in values:
+            total = val if total is None else total * val
         derivatives = {}
-        for kernel, other in zip(self.kernels, self._others(x1, x2, parameter_values)):
-            for name, derivative in _batch_kernel_derivatives(kernel, x1, x2, parameter_values).items():
+        for index, (_, k_derivs) in enumerate(pairs):
+            if not k_derivs:
+                continue
+            other = None
+            for other_index, val in enumerate(values):
+                if other_index != index:
+                    other = val if other is None else other * val
+            for name, derivative in k_derivs.items():
                 contribution = derivative if other is None else _times_matrix(derivative, other)
                 derivatives[name] = derivatives[name] + contribution if name in derivatives else contribution
-        return derivatives
+        return total, derivatives
 
     def batch_input_vjp(self, x1, x2, cotangent, parameter_values):
         """Product rule: kernel ``k`` receives the cotangent ``G ⊙ Π_{j≠k} K_j``."""
@@ -1520,6 +1584,12 @@ def _batch_kernel_derivatives(kernel, x1, x2, parameter_values):
     if isinstance(kernel, Kernel):
         return kernel.batch_derivatives(x1, x2, parameter_values)
     return {}
+
+
+def _batch_evaluate_and_derivatives_kernel(kernel, x1, x2, parameter_values):
+    if isinstance(kernel, Kernel):
+        return kernel.batch_evaluate_and_derivatives(x1, x2, parameter_values)
+    return _batch_evaluate_kernel(kernel, x1, x2, parameter_values), {}
 
 
 def _batch_kernel_diag(kernel, x, parameter_values, chunk_size=256):

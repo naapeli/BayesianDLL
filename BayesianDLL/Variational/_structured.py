@@ -181,6 +181,8 @@ class StructuredPiece:
         """
         guide, model = self.guide, self.model
         self._saved = {name: guide.params[name].unconstrained_value for name in self.random}
+        self._saved_fcache = getattr(guide, "_forward_cache", None)
+        guide._forward_cache = {}
         u, dz = {}, {}
         for name in self.random:
             distribution = guide.params[name].distribution
@@ -194,10 +196,18 @@ class StructuredPiece:
             _set_guide_values(guide, {name: u[name]})
         self._u, self._dz = u, dz
         log_q = 0.0
+        lp_grads = {}
         for name in self.random:
             scale = self._scale_of(name, scales)
-            log_q = log_q + scale * guide.params[name].distribution.log_pdf(u[name]).sum()
+            dist = guide.params[name].distribution
+            if self._use_rsample:
+                lp_el, g_u = dist.log_pdf_and_grad(u[name])
+                log_q = log_q + scale * lp_el.sum()
+                lp_grads[name] = g_u
+            else:
+                log_q = log_q + scale * dist.log_pdf(u[name]).sum()
         self._log_q = log_q
+        self._lp_grads = lp_grads
 
         eta, log_jacobian = {}, 0.0
         self._chain = {}
@@ -225,8 +235,10 @@ class StructuredPiece:
                 step = torch.finfo(x.dtype).eps ** (1 / 3) * (1 + x.abs())
                 logs = []
                 for sign in (1, -1):
+                    guide._forward_cache = {}
                     _set_guide_values(guide, {source: x + sign * step})
                     logs.append(torch.log(_derivative_of_source(deterministic, source, x).abs()))
+                guide._forward_cache = {}
                 _set_guide_values(guide, {source: x})
                 self._chain[source] = (logs[0] - logs[1]) / (2 * step)
         return eta, log_jacobian
@@ -235,6 +247,7 @@ class StructuredPiece:
         if self._saved:
             _restore_guide_values(self.guide, self._saved)
         self._saved = {}
+        self.guide._forward_cache = getattr(self, "_saved_fcache", None)
 
     def log_q(self, i, scales=None):
         return self._log_q
@@ -277,9 +290,11 @@ class StructuredPiece:
         nodes = set(self.order)
         cotangents, grads = {}, {}
         if reparam:
+            lp_grads = getattr(self, "_lp_grads", {})
             for name in self.random:
                 scale = self._scale_of(name, scales)
-                cotangents[name] = explicit[name] - scale * guide.params[name].distribution.log_pdf_grad(self._u[name])
+                g_u = lp_grads[name] if name in lp_grads else guide.params[name].distribution.log_pdf_grad(self._u[name])
+                cotangents[name] = explicit[name] - scale * g_u
 
         def shape_of(name):
             node = guide.params[name] if name in guide.params else guide.deterministic_params[name]

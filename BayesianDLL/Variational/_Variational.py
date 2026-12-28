@@ -118,6 +118,9 @@ def bbvi(model: Model, guide, n_samples=1, epochs=100, lr=1e-2, betas=(0.9, 0.99
         else:
             subsampler = Subsampler(model, batch_size, subsample_plate)
 
+    b1, b2 = betas
+    one_minus_b1 = 1.0 - b1
+    one_minus_b2 = 1.0 - b2
     for epoch in range(1, epochs + 1):
         current_lr *= lrd
         options = {} if schedule is None else {"kl_weight": schedule(epoch)}
@@ -127,20 +130,23 @@ def bbvi(model: Model, guide, n_samples=1, epochs=100, lr=1e-2, betas=(0.9, 0.99
             with subsampler.minibatch() as scales:
                 current_elbo, grads = guide._elbo(model, n_samples, scales=scales, **options)
 
+        step_size = current_lr / (1.0 - b1 ** epoch)
+        inv_sqrt_b2 = (1.0 - b2 ** epoch) ** -0.5
         for key, grad in grads.items():
             if key not in table:
                 raise ValueError(f"Parameter {key} not found in guide.")
             parameter = table[key]
             grad = parameter.unconstrained_grad(grad)
             grad_norm = torch.linalg.norm(grad.reshape(-1))
-            clipped_grad = grad * torch.clamp(clip_norm / (grad_norm + 1e-8), max=1.0)
+            clip_coef = torch.clamp(clip_norm / (grad_norm + 1e-8), max=1.0)
+            clipped_grad = grad * clip_coef
 
-            m[key] = betas[0] * m[key] + (1 - betas[0]) * clipped_grad
-            v[key] = betas[1] * v[key] + (1 - betas[1]) * clipped_grad ** 2
-            m_hat = m[key] / (1 - betas[0] ** epoch)
-            v_hat = v[key] / (1 - betas[1] ** epoch)
-
-            new_value = parameter.unconstrained_value + current_lr * m_hat / (torch.sqrt(v_hat) + 1e-8)
+            m_t = m[key]
+            v_t = v[key]
+            m_t.mul_(b1).add_(clipped_grad, alpha=one_minus_b1)
+            v_t.mul_(b2).addcmul_(clipped_grad, clipped_grad, value=one_minus_b2)
+            denom = v_t.sqrt().mul_(inv_sqrt_b2).add_(1e-8)
+            new_value = parameter.unconstrained_value + step_size * (m_t / denom)
             parameter.set_unconstrained_value(new_value)
 
         if epoch % callback_frequency == 0:

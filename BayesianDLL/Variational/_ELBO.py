@@ -54,13 +54,24 @@ _BASELINE_DECAY = 0.9
 def scaled_log_joint(model, scales=None):
     """``log p`` in the unconstrained space with observed or local-latent terms ``name`` scaled by ``scales[name]``."""
     log_p = model.model_log_prob()
-    for name, scale in (scales or {}).items():
+    if not scales:
+        return log_p
+    for name, scale in scales.items():
         if name in model.observed_params:
-            observed = model.observed_params[name]
-            log_p = log_p + (scale - 1) * observed.distribution.log_pdf(observed.observed_values).sum()
+            if model.n_chains is not None:
+                val = model._elementwise_term(name)
+                term = model._chain_total(val, model._term_is_batched(name))
+            else:
+                observed = model.observed_params[name]
+                term = observed.distribution.log_pdf(observed.observed_values).sum()
+            log_p = log_p + (scale - 1) * term
         elif name in model.params:
             parameter = model.params[name]
-            log_p = log_p + (scale - 1) * parameter.distribution._log_prob_unconstrained(parameter.unconstrained_value)
+            if model.n_chains is not None:
+                term = model._prior_term(parameter)
+            else:
+                term = parameter.distribution._log_prob_unconstrained(parameter.unconstrained_value)
+            log_p = log_p + (scale - 1) * term
     return log_p
 
 
@@ -477,7 +488,58 @@ def estimate_elbo(model, pieces, n_samples, scales=None, baseline_owner=None, kl
             constrained_names.update(piece.constrained_gradient_names())
 
     can_compile = bool(names) and not constrained_names and not annealed and not model._enumeration_groups
-    all_group_pieces = all(type(p).__name__ == "GroupPiece" for p in pieces)
+    all_group_pieces = all(type(p).__name__ == "Group" for p in pieces)
+
+    # Fast path for multi-sample BBVI with Gaussian/delta Group pieces:
+    # evaluate all n_samples draws in a single batched compiled pass.
+    if can_compile and all_group_pieces and n_samples > 1:
+        if not model._compiled:
+            model.compile()
+        scales_key = tuple(sorted((k, float(v)) for k, v in (scales or {}).items()))
+        b_key = ("elbo_batched", tuple(names), scales_key, n_samples)
+        b_entry = model._compiled_evaluators.get(b_key)
+        b_eval = None
+        if b_entry is None:
+            model._compiled_evaluators[b_key] = "seen"
+        elif b_entry == "seen":
+            from .._compiled import CompiledEvaluator
+            b_eval = CompiledEvaluator(
+                model,
+                names,
+                list(model.params.values()) + list(model.enumerated_params.values()),
+                list(model.observed_params.values()),
+                scales=scales,
+                packed=False,
+                batched=True,
+            )
+            model._compiled_evaluators[b_key] = b_eval
+        else:
+            b_eval = b_entry
+
+        if b_eval is not None and not b_eval._ext_params:
+            etas = []
+            for i in range(n_samples):
+                eta_i = {}
+                for piece in pieces:
+                    values_i, _ = piece.to_model(i)
+                    eta_i.update(values_i)
+                etas.append(eta_i)
+            if all(len(e) == len(names) for e in etas):
+                stacked = tuple(torch.stack([e[n] for e in etas], dim=0) for n in names)
+                b_res = b_eval(*stacked)
+                if b_res is not None:
+                    lp_vec, b_grads = b_res
+                    log_q_sum = 0.0
+                    for i in range(n_samples):
+                        for piece in pieces:
+                            log_q_sum = log_q_sum + piece.log_q(i)
+                        sample_grads = {n: b_grads[n][i] for n in names}
+                        for piece in pieces:
+                            piece.accumulate(i, sample_grads, grads)
+                    for key in grads:
+                        grads[key] = grads[key] / n_samples
+                    return (lp_vec.sum() - log_q_sum) / n_samples, grads
+
     compiled_eval = None
     if can_compile:
         if not model._compiled:
