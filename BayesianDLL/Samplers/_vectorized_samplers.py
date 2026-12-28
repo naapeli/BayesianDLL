@@ -473,18 +473,35 @@ class VectorizedNUTS:
         """Representation of the current inverse metric: ``None``, ``"diag"``, ``"dense"`` or ``"low_rank"``."""
         return metric_kind(self.inv_metric, batch_dims=1)
 
-    def _velocity(self, r):
+    def _velocity_fn(self):
+        """Return a fast callable ``r -> M^-1 r`` cached for the current ``inv_metric``."""
+        inv = self.inv_metric
+        cached = getattr(self, "_vel_cache", None)
+        if cached is not None and cached[0] is inv:
+            return cached[1]
         kind = self._kind()
         if kind is None:
-            return r
-        if kind == "dense":
-            return (self.inv_metric @ r.unsqueeze(-1)).squeeze(-1)
-        if kind == "low_rank":
-            return low_rank_velocity(r, self.inv_metric)
-        return self.inv_metric * r
+            fn = lambda r: r
+        elif kind == "dense":
+            fn = lambda r, m=inv: (m @ r.unsqueeze(-1)).squeeze(-1)
+        elif kind == "low_rank":
+            s2 = inv.scale * inv.scale
+            if inv.vectors.shape[-1] == 0:
+                fn = lambda r, s2=s2: s2 * r
+            else:
+                sv = inv.scale.unsqueeze(-1) * inv.vectors
+                sv_lam = sv * (inv.values - 1.0).unsqueeze(-2)
+                fn = lambda r, s2=s2, sv=sv, sv_lam=sv_lam: s2 * r + (sv_lam @ (r.unsqueeze(-2) @ sv).transpose(-2, -1)).squeeze(-1)
+        else:
+            fn = lambda r, m=inv: m * r
+        self._vel_cache = (inv, fn)
+        return fn
+
+    def _velocity(self, r):
+        return self._velocity_fn()(r)
 
     def _kinetic(self, r):
-        return 0.5 * (r * self._velocity(r)).sum(-1)
+        return 0.5 * (r * self._velocity_fn()(r)).sum(-1)
 
     def _sample_momentum(self, theta):
         z = torch.randn_like(theta)
@@ -547,11 +564,12 @@ class VectorizedNUTS:
 
     def leapfrog(self, theta, r, grad, step):
         """One leapfrog step per chain with signed step sizes ``step`` (shape ``(C,)``)."""
-        step = step.unsqueeze(-1)
-        r_half = r + 0.5 * step * grad
-        theta_new = theta + step * self._velocity(r_half)
+        step_col = step.unsqueeze(-1) if step.ndim == 1 else step
+        vel = self._velocity_fn()
+        r_half = r + 0.5 * step_col * grad
+        theta_new = theta + step_col * vel(r_half)
         lp_new, grad_new = self._evaluate(theta_new)
-        r_new = r_half + 0.5 * step * grad_new
+        r_new = r_half + 0.5 * step_col * grad_new
         return theta_new, r_new, grad_new, lp_new
 
     def find_reasonable_step_size(self, theta, grad, lp):
@@ -614,14 +632,16 @@ class VectorizedNUTS:
         n_chains = theta.shape[0]
         device, dtype = theta.device, theta.dtype
         step_size = self.step_size
+        vel = self._velocity_fn()
         lp0, grad0 = self._lp, self._grad
         r0 = self._sample_momentum(theta)
-        H0 = -lp0 + self._kinetic(r0)
+        v0 = vel(r0)
+        H0 = -lp0 + 0.5 * (r0 * v0).sum(-1)
 
-        # Ends of the trajectory and the current proposal.
-        minus = [theta, r0, grad0]
-        plus = [theta, r0, grad0]
-        proposal = [theta, lp0, grad0, r0]
+        # Ends of the trajectory (theta, r, grad, v) and the current proposal (theta, lp, grad, r, v).
+        minus = [theta, r0, grad0, v0]
+        plus = [theta, r0, grad0, v0]
+        proposal = [theta, lp0, grad0, r0, v0]
         log_w_tree = torch.zeros(n_chains, dtype=dtype, device=device)
         active = torch.ones(n_chains, dtype=torch.bool, device=device)
         depth = torch.zeros(n_chains, dtype=dtype, device=device)
@@ -629,6 +649,8 @@ class VectorizedNUTS:
         sum_alpha = torch.zeros(n_chains, dtype=dtype, device=device)
         diverging = torch.zeros(n_chains, dtype=torch.bool, device=device)
         neg_inf = torch.full((n_chains,), -math.inf, dtype=dtype, device=device)
+        pos_inf = torch.full((n_chains,), math.inf, dtype=dtype, device=device)
+        zeros_c = torch.zeros(n_chains, dtype=dtype, device=device)
 
         for j in range(self.max_depth):
             if not bool(active.any()):
@@ -636,66 +658,103 @@ class VectorizedNUTS:
             depth = depth + active.to(dtype)
             forward = _uniform(n_chains, theta) < 0.5
             direction = torch.where(forward, 1.0, -1.0).to(dtype)
+            dir_col = direction.unsqueeze(-1)
+            signed_step_col = (direction * step_size).unsqueeze(-1)
             start = [_where(forward, p, m) for p, m in zip(plus, minus)]
             cursor = list(start)
             sub_active = active.clone()
             sub_log_w = neg_inf.clone()
-            sub_proposal = [start[0], lp0, start[2], start[1]]
+            sub_proposal = [start[0], lp0, start[2], start[1], start[3]]
             checkpoints = {}
             for n in range(2 ** j):
                 if not bool(sub_active.any()):
                     break
-                theta_n, r_n, grad_n, lp_n = self.leapfrog(cursor[0], cursor[1], cursor[2], direction * step_size)
-                H = -lp_n + self._kinetic(r_n)
-                finite = torch.isfinite(H) & _finite_rows(grad_n) & _finite_rows(theta_n)
-                energy_error = torch.where(finite, H - H0, torch.full_like(H, math.inf))
-                divergent = sub_active & (~finite | (energy_error > self.max_delta))
-                diverging = diverging | divergent
-                valid = sub_active & ~divergent
-                log_w = torch.where(finite, -energy_error, neg_inf)
-                alpha = torch.where(finite, torch.exp((-energy_error).clamp(max=0.0)), torch.zeros_like(H))
-                sum_alpha = sum_alpha + torch.where(sub_active, alpha, torch.zeros_like(alpha))
-                n_leapfrog = n_leapfrog + sub_active.to(dtype)
+                theta_n, r_n, grad_n, lp_n = self.leapfrog(cursor[0], cursor[1], cursor[2], signed_step_col)
+                v_n = vel(r_n)
+                H = -lp_n + 0.5 * (r_n * v_n).sum(-1)
+                h_fin = torch.isfinite(H)
+                if bool(h_fin.all()) and bool(torch.isfinite(grad_n).all()) and bool(torch.isfinite(theta_n).all()):
+                    energy_error = H - H0
+                    if bool(sub_active.all()):
+                        divergent = energy_error > self.max_delta
+                        diverging = diverging | divergent
+                        valid = ~divergent
+                        log_w = -energy_error
+                        sum_alpha = sum_alpha + torch.exp((-energy_error).clamp(max=0.0))
+                        n_leapfrog = n_leapfrog + 1.0
+                    else:
+                        divergent = sub_active & (energy_error > self.max_delta)
+                        diverging = diverging | divergent
+                        valid = sub_active & ~divergent
+                        log_w = -energy_error
+                        alpha = torch.exp((-energy_error).clamp(max=0.0))
+                        sum_alpha = sum_alpha + torch.where(sub_active, alpha, zeros_c)
+                        n_leapfrog = n_leapfrog + sub_active.to(dtype)
+                else:
+                    finite = h_fin & _finite_rows(grad_n) & _finite_rows(theta_n)
+                    energy_error = torch.where(finite, H - H0, pos_inf)
+                    divergent = sub_active & (~finite | (energy_error > self.max_delta))
+                    diverging = diverging | divergent
+                    valid = sub_active & ~divergent
+                    log_w = torch.where(finite, -energy_error, neg_inf)
+                    alpha = torch.where(finite, torch.exp((-energy_error).clamp(max=0.0)), zeros_c)
+                    sum_alpha = sum_alpha + torch.where(sub_active, alpha, zeros_c)
+                    n_leapfrog = n_leapfrog + sub_active.to(dtype)
                 # Progressive (multinomial) sampling within the subtree.
                 new_sub_log_w = torch.logaddexp(sub_log_w, log_w)
                 take = valid & (_log_uniform(n_chains, theta) < log_w - new_sub_log_w)
-                leaf = [theta_n, lp_n, grad_n, r_n]
-                sub_proposal = [_where(take, a, b) for a, b in zip(leaf, sub_proposal)]
-                sub_log_w = torch.where(valid, new_sub_log_w, sub_log_w)
-                cursor = [_where(valid, a, b) for a, b in zip([theta_n, r_n, grad_n], cursor)]
-                # U-turns of every sub-subtree that ends with this leaf.
+                if bool(take.all()):
+                    sub_proposal = [theta_n, lp_n, grad_n, r_n, v_n]
+                elif bool(take.any()):
+                    leaf = [theta_n, lp_n, grad_n, r_n, v_n]
+                    sub_proposal = [_where(take, a, b) for a, b in zip(leaf, sub_proposal)]
+                if bool(valid.all()):
+                    sub_log_w = new_sub_log_w
+                    cursor = [theta_n, r_n, grad_n, v_n]
+                else:
+                    sub_log_w = torch.where(valid, new_sub_log_w, sub_log_w)
+                    if bool(valid.any()):
+                        cursor = [_where(valid, a, b) for a, b in zip([theta_n, r_n, grad_n, v_n], cursor)]
+                # U-turns of every sub-subtree that ends with this leaf (reusing cached velocities v_n).
                 level = 1
                 while level <= j:
                     size = 2 ** level
                     if n % size == 0:
-                        checkpoints[level] = (theta_n, r_n)
+                        checkpoints[level] = (theta_n, v_n)
                     level += 1
                 level = 1
                 while level <= j:
                     size = 2 ** level
                     if (n + 1) % size == 0:
-                        first_theta, first_r = checkpoints[level]
-                        # first leaf is the minus end when moving forward
-                        theta_minus = _where(forward, first_theta, theta_n)
-                        theta_plus = _where(forward, theta_n, first_theta)
-                        r_minus = _where(forward, first_r, r_n)
-                        r_plus = _where(forward, r_n, first_r)
-                        valid = valid & self._uturn_free(theta_minus, theta_plus, r_minus, r_plus)
+                        first_theta, first_v = checkpoints[level]
+                        # delta = theta_plus - theta_minus = direction * (theta_n - first_theta);
+                        # checking both velocities is symmetric in (first_v, v_n).
+                        delta = (theta_n - first_theta) * dir_col
+                        uturn_ok = ((delta * first_v).sum(-1) >= 0) & ((delta * v_n).sum(-1) >= 0)
+                        valid = valid & uturn_ok
                     level += 1
                 sub_active = valid
             completed = active & sub_active
             # Extend the trajectory with the subtree's far end.
-            plus = [_where(active & forward, c, p) for c, p in zip(cursor, plus)]
-            minus = [_where(active & ~forward, c, m) for c, m in zip(cursor, minus)]
+            ext_plus = active & forward
+            if bool(ext_plus.any()):
+                plus = [_where(ext_plus, c, p) for c, p in zip(cursor, plus)]
+            ext_minus = active & ~forward
+            if bool(ext_minus.any()):
+                minus = [_where(ext_minus, c, m) for c, m in zip(cursor, minus)]
             # Biased progressive sampling between the old tree and the subtree.
             take = completed & (_log_uniform(n_chains, theta) < sub_log_w - log_w_tree)
-            proposal = [_where(take, a, b) for a, b in zip(sub_proposal, proposal)]
+            if bool(take.all()):
+                proposal = sub_proposal
+            elif bool(take.any()):
+                proposal = [_where(take, a, b) for a, b in zip(sub_proposal, proposal)]
             log_w_tree = torch.where(completed, torch.logaddexp(log_w_tree, sub_log_w), log_w_tree)
-            active = completed & self._uturn_free(minus[0], plus[0], minus[1], plus[1])
+            delta_tree = plus[0] - minus[0]
+            active = completed & (((delta_tree * minus[3]).sum(-1) >= 0) & ((delta_tree * plus[3]).sum(-1) >= 0))
 
-        new_theta, new_lp, new_grad, new_r = proposal
+        new_theta, new_lp, new_grad, new_r, new_v = proposal
         accept_stat = (sum_alpha / n_leapfrog.clamp(min=1.0)).clamp(0.0, 1.0)
-        energy = -new_lp + self._kinetic(new_r)
+        energy = -new_lp + 0.5 * (new_r * new_v).sum(-1)
 
         if warmup:
             eta = 1.0 / (self.m + self.t0)

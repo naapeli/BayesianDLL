@@ -143,10 +143,11 @@ class NUTS:
     selected point) and ``lp`` (log density at the selected point).
     """
 
-    def __init__(self, log_target, gradient, inverse_transformation, delta=0.8, gamma=0.05, step_size_bar=1, max_depth=10, t0=10, kappa=0.75, H_bar=0, min_step_size=1e-4, max_step_size=100, max_delta=1000.0, adapt_mass_matrix=True, metric="low_rank"):
+    def __init__(self, log_target, gradient, inverse_transformation, delta=0.8, gamma=0.05, step_size_bar=1, max_depth=10, t0=10, kappa=0.75, H_bar=0, min_step_size=1e-4, max_step_size=100, max_delta=1000.0, adapt_mass_matrix=True, metric="low_rank", value_and_gradient=None):
         check_metric(metric)
         self.log_target = log_target
         self.gradient = gradient
+        self.value_and_gradient = value_and_gradient
         self.inverse_transformation = inverse_transformation
         self.gamma = gamma
         self.t0 = t0
@@ -317,11 +318,15 @@ class NUTS:
             self.inv_metric = inv_metric
             self._inv_metric_chol = chol
 
+    def _evaluate(self, theta):
+        if self.value_and_gradient is not None:
+            return self.value_and_gradient(theta)
+        return self.log_target(theta), self.gradient(theta)
+
     def leapfrog(self, theta, r, grad, step_size):
         r_prime = r + 0.5 * step_size * grad
         theta_prime = theta + step_size * self._velocity(r_prime)
-        log_prob_prime = self.log_target(theta_prime)
-        grad_prime = self.gradient(theta_prime)
+        log_prob_prime, grad_prime = self._evaluate(theta_prime)
         r_prime = r_prime + 0.5 * step_size * grad_prime
         return theta_prime, r_prime, grad_prime, log_prob_prime
 
@@ -428,8 +433,7 @@ class NUTS:
         building its trajectory.
         """
         if not hasattr(self, "step_size"):
-            log_prob = self.log_target(theta)
-            gradient = self.gradient(theta)
+            log_prob, gradient = self._evaluate(theta)
             self.step_size = self.find_reasonable_step_size(theta, gradient, log_prob)
             self.mu = math.log(10 * self.step_size)
             self.gradient_cache = gradient
@@ -439,8 +443,7 @@ class NUTS:
         elif theta is not self._cached_theta:
             # The caller moved the state (or another Gibbs block changed the
             # target), so the cached density and gradient are stale.
-            self.log_prob_cache = self.log_target(theta)
-            self.gradient_cache = self.gradient(theta)
+            self.log_prob_cache, self.gradient_cache = self._evaluate(theta)
             self._cached_theta = theta
 
         if not warmup and self._adapting:

@@ -91,34 +91,77 @@ def find_map(model: Model, lr=1e-2, epochs=100, betas=(0.9, 0.999), callback_fre
         and final log probability.
     """
     model._capture_training_data()
+    if not model._compiled:
+        model.compile()
     history = []
 
+    param_names = list(model.params.keys())
     m = {}
     v = {}
+    u = {}
     t = 0
 
-    for name, param in model.params.items():
-        m[name] = torch.zeros_like(param.unconstrained_value)
-        v[name] = torch.zeros_like(param.unconstrained_value)
+    for name in param_names:
+        val = model.params[name].unconstrained_value
+        m[name] = torch.zeros_like(val)
+        v[name] = torch.zeros_like(val)
+        u[name] = val
+
+    compiled = None
+    if epochs >= 5 and param_names:
+        comp_key = ("map", tuple(param_names))
+        compiled = model._compiled_evaluators.get(comp_key)
+        if compiled is None:
+            from .._compiled import CompiledEvaluator
+            compiled = CompiledEvaluator(
+                model,
+                param_names,
+                list(model.params.values()) + list(model.enumerated_params.values()),
+                list(model.observed_params.values()),
+                packed=False,
+                batched=False,
+            )
+            model._compiled_evaluators[comp_key] = compiled
 
     for epoch in range(epochs):
         t += 1
 
-        grads = model.joint_grad_log_prob()
-        for name, param in model.params.items():
-            grad = grads[name]
-            m[name] = betas[0] * m[name] + (1 - betas[0]) * grad
-            v[name] = betas[1] * v[name] + (1 - betas[1]) * grad.pow(2)
-            m_hat = m[name] / (1 - betas[0] ** t)
-            v_hat = v[name] / (1 - betas[1] ** t)
-            new_unconstrained_value = param.unconstrained_value + lr * m_hat / (torch.sqrt(v_hat) + 1e-8)
-            param.set_unconstrained_value(new_unconstrained_value)
+        res = None
+        if epoch >= 1 and compiled is not None:
+            res = compiled(*(u[name] for name in param_names))
+        if res is not None:
+            logp, grads = res
+            if epoch % callback_frequency == 0:
+                history.append(logp.item())
+                if verbose:
+                    print(f"Epoch: {epoch + 1} - Log_prob: {logp.item():.2f}")
+        else:
+            for name in param_names:
+                model.params[name].set_unconstrained_value(u[name])
+            if epoch % callback_frequency == 0:
+                logp, grads = model.log_prob_and_grad()
+                history.append(logp.item())
+                if verbose:
+                    print(f"Epoch: {epoch + 1} - Log_prob: {logp.item():.2f}")
+            else:
+                grads = model.joint_grad_log_prob()
 
-        if epoch % callback_frequency == 0:
-            logp = model.model_log_prob()
-            history.append(logp.item())
-            if verbose:
-                print(f"Epoch: {epoch + 1} - Log_prob: {logp.item():.2f}")
+        step_size = lr / (1.0 - betas[0] ** t)
+        inv_sqrt_b2 = (1.0 - betas[1] ** t) ** -0.5
+        b1, b2 = betas
+        one_minus_b1 = 1.0 - b1
+        one_minus_b2 = 1.0 - b2
+        for name in param_names:
+            grad = grads[name]
+            m_t = m[name]
+            v_t = v[name]
+            m_t.mul_(b1).add_(grad, alpha=one_minus_b1)
+            v_t.mul_(b2).addcmul_(grad, grad, value=one_minus_b2)
+            denom = v_t.sqrt().mul_(inv_sqrt_b2).add_(1e-8)
+            u[name] = u[name] + step_size * (m_t / denom)
+
+    for name in param_names:
+        model.params[name].set_unconstrained_value(u[name])
 
     final_logp = model.model_log_prob().item()
     mode = {

@@ -268,6 +268,23 @@ class Distribution(ABC):
         """
         pass
 
+    def log_pdf_and_grad(self, x):
+        """Return ``(log_pdf(x), log_pdf_grad(x))`` in a single pass.
+
+        Subclasses may override this to reuse intermediates shared between the
+        log density and its derivative w.r.t. ``x``.
+        """
+        return self.log_pdf(x), self.log_pdf_grad(x)
+
+    def log_pdf_and_param_grads(self, x):
+        """Return ``(log_pdf(x), log_pdf_param_grads(x))`` in a single pass.
+
+        Subclasses may override this to reuse intermediates (such as Cholesky
+        factors or standardized residuals) shared between the log density and
+        its parameter gradients.
+        """
+        return self.log_pdf(x), self.log_pdf_param_grads(x)
+
     def log_pdf_param_curvature(self, x):
         """Fisher information of :meth:`log_pdf` w.r.t. the parameters (positive semi-definite blocks).
 
@@ -332,10 +349,24 @@ class Distribution(ABC):
         Gradient of ``_log_prob_unconstrained`` w.r.t. *x_unconstrained*.
         Returns a tensor with the same shape as *x_unconstrained*.
         """
+        if type(self.transform) is IdentityTransform:
+            return self.log_pdf_grad(x_unconstrained)
         log_pdf_grad_x = self.log_pdf_grad(self.transform.inverse(x_unconstrained))
         term1 = _apply_jacobian_transpose(self.transform, x_unconstrained, log_pdf_grad_x)
         d_log_det = self.transform.grad_log_abs_det_jacobian(x_unconstrained)
         return term1 + d_log_det
+
+    def _log_prob_and_grad_unconstrained(self, x_unconstrained):
+        """Return ``(_log_prob_unconstrained(z), _log_prob_grad_unconstrained(z))`` in one pass."""
+        if type(self.transform) is IdentityTransform:
+            lp, grad = self.log_pdf_and_grad(x_unconstrained)
+            return _bsum(lp), grad
+        x_constrained = self.transform.inverse(x_unconstrained)
+        lp, grad_x = self.log_pdf_and_grad(x_constrained)
+        log_det = self.transform.log_abs_det_jacobian(x_unconstrained)
+        term1 = _apply_jacobian_transpose(self.transform, x_unconstrained, grad_x)
+        d_log_det = self.transform.grad_log_abs_det_jacobian(x_unconstrained)
+        return _bsum(lp) + log_det, term1 + d_log_det
 
     def resolve_name(self, name, parameter):
         if isinstance(parameter, RandomParameter | DeterministicParameter | ObservedParameter | VariationalParameter | Data):
@@ -379,6 +410,17 @@ class Normal(Distribution):
         self.sigma = sigma
         self.add_dependency(mu)
         self.add_dependency(sigma)
+        self._const_scalar = (
+            isinstance(mu, (int, float)) and isinstance(sigma, (int, float)) and sigma > 0
+        )
+        if self._const_scalar:
+            self._c_mu = float(mu)
+            self._c_inv_sigma = 1.0 / float(sigma)
+            self._c_log_norm = math.log(float(sigma)) + 0.5 * _LOG_2PI
+        self._const_sigma_scalar = isinstance(sigma, (int, float)) and sigma > 0
+        if self._const_sigma_scalar:
+            self._s_inv = 1.0 / float(sigma)
+            self._s_log_norm = math.log(float(sigma)) + 0.5 * _LOG_2PI
 
     @property
     def event_shape(self):
@@ -389,20 +431,77 @@ class Normal(Distribution):
         return torch.broadcast_shapes(resolve(self.mu).shape, resolve(self.sigma).shape)
 
     def log_pdf(self, x):
+        if self._const_scalar and isinstance(x, torch.Tensor):
+            z = (x - self._c_mu) * self._c_inv_sigma
+            return -0.5 * z * z - self._c_log_norm
+        if self._const_sigma_scalar:
+            mu = _as_float(self.mu)
+            z = (x - mu) * self._s_inv
+            return -0.5 * z * z - self._s_log_norm
         mu, sigma = _as_float(self.mu, self.sigma)
         z = (x - mu) / sigma
         return -0.5 * z ** 2 - torch.log(sigma) - 0.5 * _LOG_2PI
 
     def log_pdf_grad(self, x):
+        if self._const_scalar and isinstance(x, torch.Tensor):
+            return -(x - self._c_mu) * (self._c_inv_sigma * self._c_inv_sigma)
+        if self._const_sigma_scalar:
+            mu = _as_float(self.mu)
+            return -(x - mu) * (self._s_inv * self._s_inv)
         mu, sigma = _as_float(self.mu, self.sigma)
         return -(x - mu) / sigma ** 2
 
     def log_pdf_param_grads(self, x):
+        if self._const_sigma_scalar:
+            mu = _as_float(self.mu)
+            z = (x - mu) * self._s_inv
+            return {
+                self.resolve_name("mean", self.mu): z * self._s_inv,
+                self.resolve_name("sigma", self.sigma): (z * z - 1.0) * self._s_inv,
+            }
         mu, sigma = _as_float(self.mu, self.sigma)
         diff = x - mu
-        grad_mu = diff / sigma ** 2
-        grad_sigma = -1 / sigma + diff ** 2 / sigma ** 3
+        inv_sigma = 1.0 / sigma
+        z = diff * inv_sigma
+        grad_mu = z * inv_sigma
+        grad_sigma = (z * z - 1.0) * inv_sigma
         return {self.resolve_name("mean", self.mu): grad_mu, self.resolve_name("sigma", self.sigma): grad_sigma}
+
+    def log_pdf_and_grad(self, x):
+        if self._const_scalar and isinstance(x, torch.Tensor):
+            z = (x - self._c_mu) * self._c_inv_sigma
+            return -0.5 * z * z - self._c_log_norm, -z * self._c_inv_sigma
+        if self._const_sigma_scalar:
+            mu = _as_float(self.mu)
+            z = (x - mu) * self._s_inv
+            return -0.5 * z * z - self._s_log_norm, -z * self._s_inv
+        mu, sigma = _as_float(self.mu, self.sigma)
+        inv_sigma = 1.0 / sigma
+        z = (x - mu) * inv_sigma
+        lp = -0.5 * z * z - torch.log(sigma) - 0.5 * _LOG_2PI
+        return lp, -z * inv_sigma
+
+    def log_pdf_and_param_grads(self, x):
+        if self._const_sigma_scalar:
+            mu = _as_float(self.mu)
+            z = (x - mu) * self._s_inv
+            z2 = z * z
+            lp = -0.5 * z2 - self._s_log_norm
+            grads = {
+                self.resolve_name("mean", self.mu): z * self._s_inv,
+                self.resolve_name("sigma", self.sigma): (z2 - 1.0) * self._s_inv,
+            }
+            return lp, grads
+        mu, sigma = _as_float(self.mu, self.sigma)
+        inv_sigma = 1.0 / sigma
+        z = (x - mu) * inv_sigma
+        z2 = z * z
+        lp = -0.5 * z2 - torch.log(sigma) - 0.5 * _LOG_2PI
+        grads = {
+            self.resolve_name("mean", self.mu): z * inv_sigma,
+            self.resolve_name("sigma", self.sigma): (z2 - 1.0) * inv_sigma,
+        }
+        return lp, grads
 
     def cdf(self, x):
         mu, sigma = _as_float(self.mu, self.sigma)
@@ -462,6 +561,10 @@ class HalfNormal(Distribution):
         super().__init__(LogTransform(border=0, side="larger"), ContinuousPositive(), ContinuousReal())
         self.sigma = sigma
         self.add_dependency(sigma)
+        self._const_scalar = isinstance(sigma, (int, float)) and sigma > 0
+        if self._const_scalar:
+            self._c_inv_sigma2 = 1.0 / (float(sigma) * float(sigma))
+            self._c_log_norm = 0.5 * math.log(2 / math.pi) - math.log(float(sigma))
 
     @property
     def batch_shape(self):
@@ -487,6 +590,33 @@ class HalfNormal(Distribution):
     def _log_prob_grad_unconstrained(self, x_unconstrained):
         sigma = _as_float(self.sigma)
         return 1 - torch.exp(2 * x_unconstrained) / sigma ** 2
+
+    def log_pdf_and_grad(self, x):
+        sigma = _as_float(self.sigma)
+        inv_sigma = 1.0 / sigma
+        z = x * inv_sigma
+        lp = 0.5 * math.log(2 / math.pi) - torch.log(sigma) - 0.5 * z * z
+        return lp, -z * inv_sigma
+
+    def log_pdf_and_param_grads(self, x):
+        sigma = _as_float(self.sigma)
+        inv_sigma = 1.0 / sigma
+        z = x * inv_sigma
+        z2 = z * z
+        lp = 0.5 * math.log(2 / math.pi) - torch.log(sigma) - 0.5 * z2
+        return lp, {self.resolve_name("sigma", self.sigma): (z2 - 1.0) * inv_sigma}
+
+    def _log_prob_and_grad_unconstrained(self, x_unconstrained):
+        if self._const_scalar and isinstance(x_unconstrained, torch.Tensor):
+            z = x_unconstrained
+            ratio = torch.exp(2.0 * z) * self._c_inv_sigma2
+            lp = _bsum(self._c_log_norm - 0.5 * ratio + z)
+            return lp, 1.0 - ratio
+        sigma = _as_float(self.sigma)
+        z = x_unconstrained
+        ratio = torch.exp(2 * z) / (sigma * sigma)
+        lp = _bsum(0.5 * math.log(2 / math.pi) - torch.log(sigma) - 0.5 * ratio + z)
+        return lp, 1.0 - ratio
 
     def cdf(self, x):
         sigma = _as_float(self.sigma)
@@ -570,6 +700,25 @@ class LogNormal(Distribution):
     def _log_prob_grad_unconstrained(self, x_unconstrained):
         mu, sigma = _as_float(self.mu, self.sigma)
         return -(x_unconstrained - mu) / sigma ** 2
+
+    def log_pdf_and_param_grads(self, x):
+        mu, sigma = _as_float(self.mu, self.sigma)
+        log_x = torch.log(x)
+        inv_sigma = 1.0 / sigma
+        z = (log_x - mu) * inv_sigma
+        z2 = z * z
+        lp = -log_x - torch.log(sigma) - 0.5 * _LOG_2PI - 0.5 * z2
+        return lp, {
+            self.resolve_name("mean", self.mu): z * inv_sigma,
+            self.resolve_name("sigma", self.sigma): (z2 - 1.0) * inv_sigma,
+        }
+
+    def _log_prob_and_grad_unconstrained(self, x_unconstrained):
+        mu, sigma = _as_float(self.mu, self.sigma)
+        inv_sigma = 1.0 / sigma
+        z = (x_unconstrained - mu) * inv_sigma
+        lp = _bsum(-torch.log(sigma) - 0.5 * _LOG_2PI - 0.5 * z * z)
+        return lp, -z * inv_sigma
 
     def cdf(self, x):
         mu, sigma = _as_float(self.mu, self.sigma)
@@ -699,6 +848,27 @@ class MultivariateNormal(Distribution):
             grads[self.resolve_name("scale_tril", self.scale_tril)] = torch.tril(a.unsqueeze(-1) * y.unsqueeze(-2)) - torch.diag_embed(1 / diag)
         return grads
 
+    def log_pdf_and_grad(self, x):
+        y, a, L = self._whiten(x)
+        D = L.shape[-1]
+        log_det = torch.log(torch.diagonal(L, dim1=-2, dim2=-1)).sum(-1)
+        lp = -0.5 * (y ** 2).sum(-1) - log_det - 0.5 * D * _LOG_2PI
+        return lp, -a
+
+    def log_pdf_and_param_grads(self, x):
+        y, a, L = self._whiten(x)
+        D = L.shape[-1]
+        diag = torch.diagonal(L, dim1=-2, dim2=-1)
+        log_det = torch.log(diag).sum(-1)
+        lp = -0.5 * (y ** 2).sum(-1) - log_det - 0.5 * D * _LOG_2PI
+        grads = {self.resolve_name("mean", self.mu): a}
+        if self.covariance_matrix is not None:
+            precision = torch.cholesky_inverse(L)
+            grads[self.resolve_name("covariance", self.covariance_matrix)] = 0.5 * (a.unsqueeze(-1) * a.unsqueeze(-2) - precision)
+        else:
+            grads[self.resolve_name("scale_tril", self.scale_tril)] = torch.tril(a.unsqueeze(-1) * y.unsqueeze(-2)) - torch.diag_embed(1 / diag)
+        return lp, grads
+
 
     def mean(self):
         mu, L = self._params()
@@ -784,6 +954,31 @@ class Beta(Distribution):
         a, b = _as_float(self.a, self.b)
         return a * torch.sigmoid(-x_unconstrained) - b * torch.sigmoid(x_unconstrained)
 
+    def log_pdf_and_grad(self, x):
+        a, b = _as_float(self.a, self.b)
+        lp = torch.xlogy(a - 1, x) + torch.special.xlog1py(b - 1, -x) - (torch.lgamma(a) + torch.lgamma(b) - torch.lgamma(a + b))
+        return lp, (a - 1) / x - (b - 1) / (1 - x)
+
+    def log_pdf_and_param_grads(self, x):
+        a, b = _as_float(self.a, self.b)
+        log_x = torch.log(x)
+        log_1mx = torch.log1p(-x)
+        lp = (a - 1) * log_x + (b - 1) * log_1mx - (torch.lgamma(a) + torch.lgamma(b) - torch.lgamma(a + b))
+        dig_ab = torch.digamma(a + b)
+        grads = {
+            self.resolve_name("a", self.a): log_x - torch.digamma(a) + dig_ab,
+            self.resolve_name("b", self.b): log_1mx - torch.digamma(b) + dig_ab,
+        }
+        return lp, grads
+
+    def _log_prob_and_grad_unconstrained(self, x_unconstrained):
+        a, b = _as_float(self.a, self.b)
+        log_x = log_sigmoid(x_unconstrained)
+        log_1_minus_x = log_sigmoid(-x_unconstrained)
+        lp = _bsum(a * log_x + b * log_1_minus_x - (torch.lgamma(a) + torch.lgamma(b) - torch.lgamma(a + b)))
+        sig = torch.sigmoid(x_unconstrained)
+        return lp, a * (1 - sig) - b * sig
+
     def cdf(self, x):
         a, b = _as_float(self.a, self.b)
         return _betainc(a, b, x)
@@ -868,6 +1063,22 @@ class Exponential(Distribution):
         rate = _as_float(self.rate)
         return 1 - rate * torch.exp(x_unconstrained)
 
+    def log_pdf_and_grad(self, x):
+        rate = _as_float(self.rate)
+        return torch.log(rate) - rate * x, -rate * torch.ones_like(x)
+
+    def log_pdf_and_param_grads(self, x):
+        rate = _as_float(self.rate)
+        return torch.log(rate) - rate * x, {self.resolve_name("rate", self.rate): 1 / rate - x}
+
+    def _log_prob_and_grad_unconstrained(self, x_unconstrained):
+        if not isinstance(self.transform, LogTransform):
+            raise RuntimeError("Exponential._log_prob_unconstrained can only be used if the transform is a log transform")
+        rate = _as_float(self.rate)
+        z = x_unconstrained
+        rx = rate * torch.exp(z)
+        return _bsum(torch.log(rate) - rx + z), 1 - rx
+
     def cdf(self, x):
         rate = _as_float(self.rate)
         return -torch.expm1(-rate * x)
@@ -947,6 +1158,29 @@ class Gamma(Distribution):
     def _log_prob_grad_unconstrained(self, x_unconstrained):
         alpha, beta = _as_float(self.alpha, self.beta)
         return alpha - beta * torch.exp(x_unconstrained)
+
+    def log_pdf_and_grad(self, x):
+        alpha, beta = _as_float(self.alpha, self.beta)
+        lp = alpha * torch.log(beta) - torch.lgamma(alpha) + torch.xlogy(alpha - 1, x) - beta * x
+        return lp, (alpha - 1) / x - beta
+
+    def log_pdf_and_param_grads(self, x):
+        alpha, beta = _as_float(self.alpha, self.beta)
+        log_b = torch.log(beta)
+        log_x = torch.log(x)
+        lp = alpha * log_b - torch.lgamma(alpha) + (alpha - 1) * log_x - beta * x
+        grads = {
+            self.resolve_name("alpha", self.alpha): log_b - torch.digamma(alpha) + log_x,
+            self.resolve_name("beta", self.beta): alpha / beta - x,
+        }
+        return lp, grads
+
+    def _log_prob_and_grad_unconstrained(self, x_unconstrained):
+        alpha, beta = _as_float(self.alpha, self.beta)
+        z = x_unconstrained
+        bx = beta * torch.exp(z)
+        lp = _bsum(alpha * torch.log(beta) - torch.lgamma(alpha) + alpha * z - bx)
+        return lp, alpha - bx
 
     def cdf(self, x):
         alpha, beta = _as_float(self.alpha, self.beta)
@@ -1207,6 +1441,29 @@ class HalfCauchy(Distribution):
         x = torch.exp(x_unconstrained)
         return (scale ** 2 - x ** 2) / (scale ** 2 + x ** 2)
 
+    def log_pdf_and_grad(self, x):
+        scale = _as_float(self.scale)
+        s2 = scale * scale
+        x2 = x * x
+        lp = math.log(2.0) - _LOG_PI - torch.log(scale) - torch.log1p(x2 / s2)
+        return lp, -2 * x / (s2 + x2)
+
+    def log_pdf_and_param_grads(self, x):
+        scale = _as_float(self.scale)
+        s2 = scale * scale
+        x2 = x * x
+        lp = math.log(2.0) - _LOG_PI - torch.log(scale) - torch.log1p(x2 / s2)
+        grad_scale = -1 / scale + 2 * x2 / (scale * (x2 + s2))
+        return lp, {self.resolve_name("scale", self.scale): grad_scale}
+
+    def _log_prob_and_grad_unconstrained(self, x_unconstrained):
+        scale = _as_float(self.scale)
+        z = x_unconstrained
+        s2 = scale * scale
+        x2 = torch.exp(2.0 * z)
+        lp = _bsum(math.log(2.0) - _LOG_PI - torch.log(scale) + z - torch.log1p(x2 / s2))
+        return lp, (s2 - x2) / (s2 + x2)
+
     def cdf(self, x):
         scale = _as_float(self.scale)
         return 2 / math.pi * torch.atan(x / scale)
@@ -1277,6 +1534,26 @@ class Cauchy(Distribution):
         denom = scale ** 2 + diff ** 2
         return {self.resolve_name("mean", self.mu): 2 * diff / denom,
                 self.resolve_name("scale", self.scale): -1 / scale + 2 * diff ** 2 / (scale * denom)}
+
+    def log_pdf_and_grad(self, x):
+        mu, scale = _as_float(self.mu, self.scale)
+        diff = x - mu
+        s2 = scale * scale
+        d2 = diff * diff
+        lp = -_LOG_PI - torch.log(scale) - torch.log1p(d2 / s2)
+        return lp, -2 * diff / (s2 + d2)
+
+    def log_pdf_and_param_grads(self, x):
+        mu, scale = _as_float(self.mu, self.scale)
+        diff = x - mu
+        s2 = scale * scale
+        d2 = diff * diff
+        denom = s2 + d2
+        lp = -_LOG_PI - torch.log(scale) - torch.log1p(d2 / s2)
+        return lp, {
+            self.resolve_name("mean", self.mu): 2 * diff / denom,
+            self.resolve_name("scale", self.scale): -1 / scale + 2 * d2 / (scale * denom),
+        }
 
     def cdf(self, x):
         mu, scale = _as_float(self.mu, self.scale)
@@ -1352,6 +1629,25 @@ class Laplace(Distribution):
         diff = x - mu
         return {self.resolve_name("mean", self.mu): torch.sign(diff) / scale,
                 self.resolve_name("scale", self.scale): -1 / scale + diff.abs() / scale ** 2}
+
+    def log_pdf_and_grad(self, x):
+        mu, scale = _as_float(self.mu, self.scale)
+        diff = x - mu
+        inv_scale = 1.0 / scale
+        lp = -math.log(2.0) - torch.log(scale) - diff.abs() * inv_scale
+        return lp, -torch.sign(diff) * inv_scale
+
+    def log_pdf_and_param_grads(self, x):
+        mu, scale = _as_float(self.mu, self.scale)
+        diff = x - mu
+        abs_diff = diff.abs()
+        inv_scale = 1.0 / scale
+        lp = -math.log(2.0) - torch.log(scale) - abs_diff * inv_scale
+        grads = {
+            self.resolve_name("mean", self.mu): torch.sign(diff) * inv_scale,
+            self.resolve_name("scale", self.scale): (abs_diff * inv_scale - 1.0) * inv_scale,
+        }
+        return lp, grads
 
     def cdf(self, x):
         mu, scale = _as_float(self.mu, self.scale)
@@ -1446,6 +1742,31 @@ class StudentT(Distribution):
         grad_sigma = -1 / sigma + (nu + 1) * t2 / (sigma * (nu + t2))
         return {self.resolve_name("nu", self.nu): grad_nu, self.resolve_name("mean", self.mu): grad_mu,
                 self.resolve_name("sigma", self.sigma): grad_sigma}
+
+    def log_pdf_and_grad(self, x):
+        nu, mu, sigma = _as_float(self.nu, self.mu, self.sigma)
+        diff = x - mu
+        sigma2 = sigma * sigma
+        t2 = (diff * diff) / sigma2
+        lp = (torch.lgamma((nu + 1) / 2) - torch.lgamma(nu / 2) - 0.5 * torch.log(nu * math.pi)
+              - torch.log(sigma) - 0.5 * (nu + 1) * torch.log1p(t2 / nu))
+        grad = -(nu + 1) * diff / (nu * sigma2 + diff * diff)
+        return lp, grad
+
+    def log_pdf_and_param_grads(self, x):
+        nu, mu, sigma = _as_float(self.nu, self.mu, self.sigma)
+        diff = x - mu
+        sigma2 = sigma * sigma
+        t2 = (diff * diff) / sigma2
+        log1p_term = torch.log1p(t2 / nu)
+        lp = (torch.lgamma((nu + 1) / 2) - torch.lgamma(nu / 2) - 0.5 * torch.log(nu * math.pi)
+              - torch.log(sigma) - 0.5 * (nu + 1) * log1p_term)
+        grad_nu = (0.5 * torch.digamma((nu + 1) / 2) - 0.5 * torch.digamma(nu / 2) - 0.5 / nu
+                   - 0.5 * log1p_term + (nu + 1) * t2 / (2 * nu * (nu + t2)))
+        grad_mu = (nu + 1) * diff / (nu * sigma2 + diff * diff)
+        grad_sigma = -1 / sigma + (nu + 1) * t2 / (sigma * (nu + t2))
+        return lp, {self.resolve_name("nu", self.nu): grad_nu, self.resolve_name("mean", self.mu): grad_mu,
+                    self.resolve_name("sigma", self.sigma): grad_sigma}
 
     @staticmethod
     def _std_cdf(t, nu):
@@ -1561,6 +1882,43 @@ class Dirichlet(Distribution):
         grad = a1[..., :-1] * (1 - y) - y * tail
         return grad + self.transform.grad_log_abs_det_jacobian(z)
 
+    def log_pdf_and_grad(self, x):
+        alpha = _as_float(self.alpha)
+        a1 = alpha - 1
+        lp = torch.xlogy(a1, x).sum(-1) - self._log_norm(alpha)
+        return lp, a1 / x
+
+    def log_pdf_and_param_grads(self, x):
+        alpha = _as_float(self.alpha)
+        log_x = torch.log(x)
+        lp = ((alpha - 1) * log_x).sum(-1) - self._log_norm(alpha)
+        grad_alpha = log_x - torch.digamma(alpha) + torch.digamma(alpha.sum(-1, keepdim=True))
+        return lp, {self.resolve_name("alpha", self.alpha): grad_alpha}
+
+    def _log_prob_and_grad_unconstrained(self, x_unconstrained):
+        alpha = _as_float(self.alpha)
+        z = x_unconstrained
+        a1 = alpha - 1
+        offset = StickBreakingTransform._offset(z)
+        shifted = z - offset
+        log_y = log_sigmoid(shifted)
+        log_1my = log_sigmoid(-shifted)
+        # Reuses log_y, log_1my for both log_simplex and log_abs_det_jacobian
+        cum = torch.cumsum(log_1my, dim=-1)
+        zeros = torch.zeros_like(cum[..., :1])
+        prefix = torch.cat([zeros, cum[..., :-1]], dim=-1)
+        log_x = torch.cat([log_y + prefix, cum[..., -1:]], dim=-1)
+        log_prob = (a1 * log_x).sum(-1) - self._log_norm(alpha)
+        log_det = _bsum((log_y + log_1my + prefix).sum(-1))
+        batch = torch.broadcast_shapes(a1.shape[:-1], z.shape[:-1])
+        a1_b = a1.expand(*batch, a1.shape[-1])
+        y = torch.sigmoid(shifted)
+        tail = torch.flip(torch.cumsum(torch.flip(a1_b, dims=[-1]), dim=-1), dims=[-1])[..., 1:]
+        # grad of log_det = (1 - y) - y * (K - 1 - k)
+        k_tail = torch.arange(z.shape[-1], 0, -1, dtype=z.dtype, device=z.device)
+        grad = (a1_b[..., :-1] + 1) * (1 - y) - y * (tail + k_tail)
+        return _bsum(log_prob) + log_det, grad
+
 
     def mean(self):
         alpha = _as_float(self.alpha)
@@ -1663,6 +2021,39 @@ class LKJCholesky(Distribution):
         rows, cols = self.transform._indices(z.device)
         coef = self._coefficients(eta)[..., rows - 1]
         return -torch.tanh(z) * (coef + (rows - cols + 1).to(z.dtype))
+
+    def log_pdf_and_grad(self, x):
+        eta = _as_float(self.eta)
+        diag = torch.diagonal(x, dim1=-2, dim2=-1)
+        coefs = self._coefficients(eta)
+        lp = (coefs * torch.log(diag[..., 1:])).sum(-1) - self._log_norm(eta)
+        coef_full = torch.cat([torch.zeros_like(eta).unsqueeze(-1), coefs], dim=-1)
+        return lp, torch.diag_embed(coef_full / diag)
+
+    def log_pdf_and_param_grads(self, x):
+        eta = _as_float(self.eta)
+        dm1 = self.dim - 1
+        alpha = eta + 0.5 * dm1
+        log_diag = torch.log(torch.diagonal(x, dim1=-2, dim2=-1)[..., 1:])
+        lp = (self._coefficients(eta) * log_diag).sum(-1) - self._log_norm(eta)
+        d_norm = _mvdigamma(alpha - 0.5, dm1) - dm1 * torch.digamma(alpha)
+        return lp, {self.resolve_name("eta", self.eta): 2 * log_diag.sum(-1) - d_norm}
+
+    def _log_prob_and_grad_unconstrained(self, x_unconstrained):
+        eta = _as_float(self.eta)
+        z = x_unconstrained
+        T = self.transform
+        rows, cols = T._indices(z.device)
+        coefs_all = self._coefficients(eta)
+        ell_flat = _log1m_tanh_sq(z)
+        ell = T._to_matrix(ell_flat)
+        log_diag = 0.5 * ell.sum(-1)[..., 1:]
+        log_prob = (coefs_all * log_diag).sum(-1) - self._log_norm(eta)
+        weights = (rows - cols + 1).to(z.dtype)
+        log_det = _bsum((0.5 * weights * ell_flat).sum(-1))
+        coef = coefs_all[..., rows - 1]
+        grad = -torch.tanh(z) * (coef + weights)
+        return _bsum(log_prob) + log_det, grad
 
     def sample(self, n_samples=1, _reparametrization_trick_grad=False):
         """Onion method (Lewandowski, Kurowicka & Joe, 2009)."""
@@ -2055,6 +2446,18 @@ class Bernoulli(_ProbsOrLogits, Distribution):
         p = _as_float(self.probs)
         return {self.resolve_name("probs", self.probs): _zero_outside(x / p - (1 - x) / (1 - p), inside)}
 
+    def log_pdf_and_param_grads(self, x):
+        inside, x = self._support(x)
+        if self.logits is not None:
+            logits = _as_float(self.logits)
+            lp = _restrict(x * logits - F.softplus(logits), inside)
+            grad = _zero_outside(x - torch.sigmoid(logits), inside)
+            return lp, {self.resolve_name("logits", self.logits): grad}
+        p = _as_float(self.probs)
+        lp = _restrict(torch.xlogy(x, p) + torch.special.xlog1py(1 - x, -p), inside)
+        grad = _zero_outside(x / p - (1 - x) / (1 - p), inside)
+        return lp, {self.resolve_name("probs", self.probs): grad}
+
 
     def mean(self):
         return self._probs_float()
@@ -2262,6 +2665,13 @@ class Poisson(Distribution):
         rate = _as_float(self.rate)
         return {self.resolve_name("rate", self.rate): _zero_outside(x / rate - 1, inside)}
 
+    def log_pdf_and_param_grads(self, x):
+        inside, x = self._support(x)
+        rate = _as_float(self.rate)
+        lp = _restrict(torch.xlogy(x, rate) - rate - torch.lgamma(x + 1), inside)
+        grad = _zero_outside(x / rate - 1, inside)
+        return lp, {self.resolve_name("rate", self.rate): grad}
+
 
     def mean(self):
         return _as_float(self.rate)
@@ -2335,6 +2745,29 @@ class NegativeBinomial(_ProbsOrLogits, Distribution):
             p = _as_float(self.probs)
             grads[self.resolve_name("probs", self.probs)] = x / p - r / (1 - p)
         return {name: _zero_outside(grad, inside) for name, grad in grads.items()}
+
+    def log_pdf_and_param_grads(self, x):
+        inside, x = self._support(x)
+        r = _as_float(self.total_count).to(_float_dtype(x, resolve(self._param)))
+        log_norm = torch.lgamma(x + r) - torch.lgamma(r) - torch.lgamma(x + 1)
+        if self.logits is not None:
+            logits = _as_float(self.logits)
+            log_p = log_sigmoid(logits)
+            log_q = log_sigmoid(-logits)
+            lp = _restrict(log_norm + x * log_p + r * log_q, inside)
+            grads = {
+                self.resolve_name("total_count", self.total_count): _zero_outside(torch.digamma(x + r) - torch.digamma(r) + log_q, inside),
+                self.resolve_name("logits", self.logits): _zero_outside(x - (x + r) * torch.sigmoid(logits), inside),
+            }
+            return lp, grads
+        p = _as_float(self.probs)
+        log_q = torch.log1p(-p)
+        lp = _restrict(log_norm + torch.xlogy(x, p) + r * log_q, inside)
+        grads = {
+            self.resolve_name("total_count", self.total_count): _zero_outside(torch.digamma(x + r) - torch.digamma(r) + log_q, inside),
+            self.resolve_name("probs", self.probs): _zero_outside(x / p - r / (1 - p), inside),
+        }
+        return lp, grads
 
 
     def _odds(self):
@@ -2438,6 +2871,24 @@ class Categorical(Distribution):
         onehot = self._one_hot(idx, p)
         grad = torch.where(onehot > 0, 1 / p, torch.zeros_like(p)) - 1 / p.sum(-1, keepdim=True)
         return {self.resolve_name("probs", self.probs): _zero_outside(grad, inside.unsqueeze(-1))}
+
+    def log_pdf_and_param_grads(self, x):
+        inside, idx = self._support(x)
+        if self.logits is not None:
+            logits = _as_float(self.logits)
+            logp = torch.log_softmax(logits, dim=-1)
+            shape = torch.broadcast_shapes(idx.shape, logp.shape[:-1])
+            lp = _restrict(logp.expand(*shape, self.n_categories).gather(-1, idx.expand(shape).unsqueeze(-1)).squeeze(-1), inside)
+            grad = self._one_hot(idx, logits) - torch.exp(logp)
+            return lp, {self.resolve_name("logits", self.logits): _zero_outside(grad, inside.unsqueeze(-1))}
+        p = _as_float(self.probs)
+        p_sum = p.sum(-1, keepdim=True)
+        logp = torch.log(p) - torch.log(p_sum)
+        shape = torch.broadcast_shapes(idx.shape, logp.shape[:-1])
+        lp = _restrict(logp.expand(*shape, self.n_categories).gather(-1, idx.expand(shape).unsqueeze(-1)).squeeze(-1), inside)
+        onehot = self._one_hot(idx, p)
+        grad = torch.where(onehot > 0, 1 / p, torch.zeros_like(p)) - 1 / p_sum
+        return lp, {self.resolve_name("probs", self.probs): _zero_outside(grad, inside.unsqueeze(-1))}
 
 
     def mean(self):

@@ -332,6 +332,9 @@ class Model:
         self._affected_observed: dict[str, list[ObservedParameter]] = {}
         self._all_params_list: list[RandomParameter] = []
         self._topo_order: list[str] = []
+        self._rev_topo_plan: tuple = ()
+        self._dist_deps_cache: dict[int, set[str]] = {}
+        self._compiled_evaluators: dict = {}
         # Batched (vectorized chains) evaluation; see BayesianDLL._batching.
         self.n_chains = None
         self._batch_mode = None
@@ -430,6 +433,19 @@ class Model:
             topo_order = list(self.graph.nodes)
 
         self._topo_order = topo_order
+        self._dist_deps_cache = {}
+        self._compiled_evaluators = {}
+        rev_plan = []
+        for node_name in reversed(topo_order):
+            if node_name in self.observed_params:
+                rev_plan.append((0, node_name, self.observed_params[node_name]))
+            elif node_name in self.deterministic_params:
+                rev_plan.append((1, node_name, self.deterministic_params[node_name]))
+            elif node_name in self.params:
+                rev_plan.append((2, node_name, self.params[node_name]))
+            elif node_name in self.enumerated_params:
+                rev_plan.append((3, node_name, self.enumerated_params[node_name]))
+        self._rev_topo_plan = tuple(rev_plan)
 
         self._affected_params = {}
         self._affected_observed = {}
@@ -736,7 +752,7 @@ class Model:
 
         def add_param_grads(distribution, value, weight):
             param_grads = distribution.log_pdf_param_grads(value)
-            dependencies = _distribution_dependencies(distribution)
+            dependencies = self._deps_of(distribution)
             for p_name, p_grad in param_grads.items():
                 if p_name not in dependencies:
                     continue
@@ -1186,11 +1202,302 @@ class Model:
     def _term_is_batched(self, name):
         return self.n_chains is not None and self._term_alignment(name)[3]
 
+    def _deps_of(self, distribution):
+        key = id(distribution)
+        deps = self._dist_deps_cache.get(key)
+        if deps is None:
+            deps = _distribution_dependencies(distribution)
+            self._dist_deps_cache[key] = deps
+        return deps
+
+    def log_prob_and_grad(self, param_names=None, nodes=None):
+        """Joint log density and its gradient w.r.t. unconstrained ``param_names`` in a single pass."""
+        if not self._compiled:
+            self.compile()
+        if param_names is None:
+            param_names = list(self.params.keys())
+        return self._value_and_grad_of_terms(
+            param_names,
+            list(self.params.values()) + list(self.enumerated_params.values()),
+            list(self.observed_params.values()),
+            nodes=nodes,
+        )
+
+    def _value_and_grad_of_terms(self, param_names, random_terms, observed_terms, nodes=None):
+        """Fused log density and gradient for a block's terms in one shared forward/reverse pass."""
+        if not self._compiled:
+            self.compile()
+        if self.n_chains is not None:
+            if self._batch_mode == "loop":
+                return self._loop_over_chains(
+                    lambda: self._value_and_grad_of_terms(param_names, random_terms, observed_terms, nodes=nodes)
+                )
+            with _batching.batched_evaluation(self.n_chains):
+                return self._batched_value_and_grad_of_terms(param_names, random_terms, observed_terms, nodes=nodes)
+
+        if self._enumeration_groups:
+            with self._cached_forward():
+                return (
+                    self._log_prob_of_terms(random_terms, observed_terms),
+                    self._joint_grad(param_names, nodes),
+                )
+
+        from .Distributions._transforms import IdentityTransform
+
+        rand_set = {p.name for p in random_terms}
+        obs_set = {o.name for o in observed_terms}
+        param_names_set = set(param_names)
+        cotangents: dict[str, torch.Tensor] = {}
+        prior_lp_done: set[str] = set()
+        logp = 0.0
+
+        def accumulate_param_grads(distribution, param_grads):
+            dependencies = self._deps_of(distribution)
+            for p_name, p_grad in param_grads.items():
+                if p_name not in dependencies:
+                    continue
+                if p_name in self.params:
+                    target_shape = self.params[p_name].constrained_value.shape
+                elif p_name in self.deterministic_params:
+                    target_shape = self.deterministic_params[p_name].constrained_value.shape
+                else:
+                    continue
+                _add_grad(cotangents, p_name, _sum_to_shape(p_grad, target_shape))
+
+        with self._cached_forward():
+            for kind, node_name, node_obj in self._rev_topo_plan:
+                in_grad_nodes = nodes is None or node_name in nodes
+                if kind == 0:  # observed
+                    if node_name not in obs_set:
+                        continue
+                    if in_grad_nodes:
+                        lp_el, p_grads = node_obj.distribution.log_pdf_and_param_grads(node_obj.observed_values)
+                        logp = logp + lp_el.sum()
+                        accumulate_param_grads(node_obj.distribution, p_grads)
+                    else:
+                        logp = logp + node_obj.distribution.log_pdf(node_obj.observed_values).sum()
+                elif kind == 1:  # deterministic
+                    if not in_grad_nodes or node_name not in cotangents:
+                        continue
+                    det_param = node_obj
+                    bar_v = cotangents[node_name]
+                    if getattr(det_param, "vjp_func", None) is not None:
+                        input_values = det_param.input_values()
+                        input_grads = det_param.vjp(bar_v, input_values)
+                        seen = set()
+                        for inp, value in zip(det_param.inputs, input_values):
+                            inp_name = getattr(inp, "name", None)
+                            if inp_name in seen or inp_name not in input_grads:
+                                continue
+                            seen.add(inp_name)
+                            if inp_name in self.params or inp_name in self.deterministic_params:
+                                _add_grad(cotangents, inp_name, _sum_to_shape(input_grads[inp_name], value.shape))
+                        continue
+                    local_derivatives = det_param.derivatives()
+                    for inp in det_param.inputs:
+                        inp_name = inp.name if hasattr(inp, "name") else None
+                        if inp_name and (inp_name in self.params or inp_name in self.deterministic_params):
+                            target_param = self.params[inp_name] if inp_name in self.params else self.deterministic_params[inp_name]
+                            target_shape = target_param.constrained_value.shape
+                            det_deriv = local_derivatives[inp_name]
+                            if not isinstance(det_deriv, torch.Tensor):
+                                det_deriv = torch.as_tensor(det_deriv, dtype=bar_v.dtype)
+                            if (
+                                det_deriv.ndim == 2
+                                and det_deriv.shape[0] == bar_v.numel()
+                                and det_deriv.shape[1] == target_param.constrained_value.numel()
+                                and det_deriv.shape != bar_v.shape
+                            ):
+                                vjp = (bar_v.reshape(-1) @ det_deriv).reshape(target_shape)
+                            else:
+                                vjp = _sum_to_shape(bar_v * det_deriv, target_shape)
+                            _add_grad(cotangents, inp_name, vjp)
+                elif kind == 2:  # random
+                    if node_name not in rand_set:
+                        continue
+                    dist = node_obj.distribution
+                    if getattr(dist, "parameters", None):
+                        if in_grad_nodes:
+                            lp_el, p_grads = dist.log_pdf_and_param_grads(node_obj.constrained_value)
+                            accumulate_param_grads(dist, p_grads)
+                            logp = logp + lp_el.sum() + dist.transform.log_abs_det_jacobian(node_obj.unconstrained_value)
+                            prior_lp_done.add(node_name)
+                        else:
+                            logp = logp + dist._log_prob_unconstrained(node_obj.unconstrained_value)
+                            prior_lp_done.add(node_name)
+                    elif node_name not in param_names_set:
+                        logp = logp + dist._log_prob_unconstrained(node_obj.unconstrained_value)
+                        prior_lp_done.add(node_name)
+
+            result = {}
+            for name in param_names:
+                param = self.params[name]
+                dist = param.distribution
+                z = param.unconstrained_value
+                if name in rand_set and name not in prior_lp_done:
+                    lp_p, prior_grad = dist._log_prob_and_grad_unconstrained(z)
+                    logp = logp + lp_p
+                elif name in rand_set:
+                    prior_grad = dist._log_prob_grad_unconstrained(z)
+                else:
+                    prior_grad = torch.zeros_like(z)
+
+                if name in cotangents:
+                    bar_p = cotangents[name]
+                    transform = dist.transform
+                    if type(transform) is IdentityTransform:
+                        result[name] = prior_grad + bar_p
+                    else:
+                        vjp = getattr(transform, "vjp", None)
+                        if vjp is not None:
+                            likelihood_grad = vjp(z, bar_p)
+                        else:
+                            derivative = transform.derivative(z)
+                            if derivative.shape == z.shape or derivative.ndim <= z.ndim:
+                                likelihood_grad = bar_p * derivative
+                            else:
+                                likelihood_grad = (derivative.transpose(-2, -1) @ bar_p.unsqueeze(-1)).squeeze(-1)
+                        result[name] = prior_grad + likelihood_grad
+                else:
+                    result[name] = prior_grad
+        return logp, result
+
+    def _batched_value_and_grad_of_terms(self, param_names, random_terms, observed_terms, nodes=None):
+        """Batched fused log density ``(C,)`` and gradient dict ``{name: (C, *shape)}``."""
+        if self._enumeration_groups:
+            with self._cached_forward():
+                return (
+                    self._batched_log_prob_of_terms(random_terms, observed_terms),
+                    self._joint_grad(param_names, nodes),
+                )
+
+        from .Distributions._transforms import IdentityTransform
+
+        n_chains = self.n_chains
+        rand_set = {p.name for p in random_terms}
+        obs_set = {o.name for o in observed_terms}
+        param_names_set = set(param_names)
+        cotangents: dict[str, torch.Tensor] = {}
+        deterministic_shapes = {}
+        prior_lp_done: set[str] = set()
+        logp = self._chain_zeros()
+
+        def target_of(name):
+            if name in self.params:
+                return self.params[name], self.params[name].constrained_value.shape
+            if name in self.deterministic_params and name in self._batched_nodes:
+                if name not in deterministic_shapes:
+                    deterministic_shapes[name] = torch.as_tensor(self.deterministic_params[name].constrained_value).shape
+                return self.deterministic_params[name], deterministic_shapes[name]
+            return None, None
+
+        def accumulate_param_grads(distribution, pad, param_grads):
+            if not pad:
+                return
+            dependencies = self._deps_of(distribution)
+            for p_name, p_grad in param_grads.items():
+                if p_name not in dependencies:
+                    continue
+                target, target_shape = target_of(p_name)
+                if target is None or id(target) not in pad:
+                    continue
+                _add_grad(cotangents, p_name, sum_to_batched(p_grad, target_shape, batched_rank=pad[id(target)]))
+
+        with self._cached_forward(), _batching.batched_evaluation(n_chains):
+            for kind, node_name, node_obj in self._rev_topo_plan:
+                in_grad_nodes = nodes is None or node_name in nodes
+                if kind == 0:  # observed
+                    if node_name not in obs_set:
+                        continue
+                    pad, _, _, is_batched = self._term_alignment(node_name)
+                    with _batching.batched_evaluation(n_chains, pad):
+                        if in_grad_nodes and pad:
+                            lp_el, p_grads = node_obj.distribution.log_pdf_and_param_grads(node_obj.observed_values)
+                        else:
+                            lp_el = node_obj.distribution.log_pdf(node_obj.observed_values)
+                            p_grads = None
+                    logp = logp + self._chain_total(lp_el, is_batched)
+                    if p_grads is not None:
+                        accumulate_param_grads(node_obj.distribution, pad, p_grads)
+                elif kind == 1:  # deterministic
+                    if not in_grad_nodes or node_name not in cotangents:
+                        continue
+                    deterministic = node_obj
+                    input_values = deterministic.input_values()
+                    input_grads = deterministic.batched_vjp(cotangents[node_name], input_values)
+                    seen = set()
+                    for inp, value in zip(deterministic.inputs, input_values):
+                        inp_name = getattr(inp, "name", None)
+                        if inp_name in seen or inp_name not in input_grads or input_grads[inp_name] is None:
+                            continue
+                        seen.add(inp_name)
+                        if inp_name in self.params or (inp_name in self.deterministic_params and inp_name in self._batched_nodes):
+                            _add_grad(cotangents, inp_name, sum_to_batched(input_grads[inp_name], value.shape))
+                elif kind == 2:  # random
+                    if node_name not in rand_set:
+                        continue
+                    dist = node_obj.distribution
+                    if getattr(dist, "parameters", None):
+                        pad, x_rank, z_rank, is_batched = self._term_alignment(node_name)
+                        with _batching.batched_evaluation(n_chains, pad):
+                            if in_grad_nodes and pad:
+                                val = pad_to(node_obj.constrained_value, x_rank)
+                                lp_el, p_grads = dist.log_pdf_and_param_grads(val)
+                                log_det = dist.transform.log_abs_det_jacobian(pad_to(node_obj.unconstrained_value, z_rank))
+                                logp = logp + self._chain_total(lp_el, is_batched) + log_det
+                            else:
+                                logp = logp + dist._log_prob_unconstrained(pad_to(node_obj.unconstrained_value, z_rank))
+                                p_grads = None
+                        if p_grads is not None:
+                            accumulate_param_grads(dist, pad, p_grads)
+                        prior_lp_done.add(node_name)
+                    elif node_name not in param_names_set:
+                        logp = logp + self._prior_term(node_obj)
+                        prior_lp_done.add(node_name)
+
+            result = {}
+            for name in param_names:
+                parameter = self.params[name]
+                distribution = parameter.distribution
+                z = parameter.unconstrained_value
+                pad, x_rank, z_rank, _ = self._term_alignment(name)
+                with _batching.batched_evaluation(n_chains, pad):
+                    z_aligned = pad_to(z, z_rank)
+                    if name in rand_set and name not in prior_lp_done:
+                        lp_p, prior_grad = distribution._log_prob_and_grad_unconstrained(z_aligned)
+                        logp = logp + lp_p
+                        prior_grad = sum_to_batched(prior_grad, z.shape, batched_rank=z_rank)
+                    elif name in rand_set:
+                        prior_grad = distribution._log_prob_grad_unconstrained(z_aligned)
+                        prior_grad = sum_to_batched(prior_grad, z.shape, batched_rank=z_rank)
+                    else:
+                        prior_grad = torch.zeros_like(z)
+
+                    if name in cotangents:
+                        bar_p = pad_to(cotangents[name], x_rank)
+                        transform = distribution.transform
+                        if type(transform) is IdentityTransform:
+                            likelihood_grad = bar_p
+                        else:
+                            vjp = getattr(transform, "vjp", None)
+                            if vjp is not None:
+                                likelihood_grad = vjp(z_aligned, bar_p)
+                            else:
+                                derivative = transform.derivative(z_aligned)
+                                if derivative.shape == z_aligned.shape or derivative.ndim <= z_aligned.ndim:
+                                    likelihood_grad = bar_p * derivative
+                                else:
+                                    likelihood_grad = (derivative.transpose(-2, -1) @ bar_p.unsqueeze(-1)).squeeze(-1)
+                        result[name] = prior_grad + sum_to_batched(likelihood_grad, z.shape, batched_rank=z_rank)
+                    else:
+                        result[name] = prior_grad
+        return logp, result
+
     def _batched_log_prob_of_terms(self, random_terms, observed_terms):
         group_of = self._enumeration_group_of
         groups = []
         logp = self._chain_zeros()
-        with _batching.batched_evaluation(self.n_chains):
+        with self._cached_forward(), _batching.batched_evaluation(self.n_chains):
             for parameter in random_terms:
                 group = group_of.get(parameter.name)
                 if group is None:
@@ -1256,7 +1563,7 @@ class Model:
                 if term_name not in self.observed_params:
                     value = pad_to(value, x_rank)
                 param_grads = distribution.log_pdf_param_grads(value)
-            dependencies = _distribution_dependencies(distribution)
+            dependencies = self._deps_of(distribution)
             for p_name, p_grad in param_grads.items():
                 if p_name not in dependencies:
                     continue
@@ -1266,7 +1573,7 @@ class Model:
                 grad = weight_gradient(p_grad, weight)
                 _add_grad(cotangents, p_name, sum_to_batched(grad, target_shape, batched_rank=pad[id(target)]))
 
-        with _batching.batched_evaluation(n_chains):
+        with self._cached_forward(), _batching.batched_evaluation(n_chains):
             for node_name in reversed(self._topo_order):
                 if nodes is not None and node_name not in nodes:
                     continue

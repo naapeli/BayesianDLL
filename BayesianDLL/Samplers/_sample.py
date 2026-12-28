@@ -37,7 +37,7 @@ _SGMCMC_SAMPLERS = frozenset({"sgld", "sghmc"})
 _VALID_SAMPLERS = frozenset({"auto", *_SAMPLER_CLASSES})
 # Constructor arguments supplied by the library itself, not by sampler_params.
 _INTERNAL_ARGUMENTS = {
-    "self", "log_target", "gradient", "inverse_transformation", "state_space", "elementwise_log_target",
+    "self", "log_target", "gradient", "value_and_gradient", "inverse_transformation", "state_space", "elementwise_log_target",
     "log_likelihood", "prior_mean", "prior_cov", "prior_scale_tril", "prior_precision",
     "prior_sample_fn", "prior_fn", "log_prior",
 }
@@ -190,7 +190,7 @@ def _build_ess_prior_fn(model, param_names, slices):
     return prior_fn
 
 
-def _select_sampler(log_target, state_space, gradient=None, sampler="auto", sampler_params=None, elementwise_log_target=None):
+def _select_sampler(log_target, state_space, gradient=None, sampler="auto", sampler_params=None, elementwise_log_target=None, value_and_gradient=None):
     if sampler_params is None:
         sampler_params = {}
     sampler = _normalize_sampler_name(sampler)
@@ -211,7 +211,13 @@ def _select_sampler(log_target, state_space, gradient=None, sampler="auto", samp
             raise RuntimeError("A distribution is incompatable with the chosen sampler. NUTS can only be used with continuous distributions.")
         if gradient is None:
             raise RuntimeError("NUTS sampler requires a gradient function.")
-        instance = NUTS(log_target, gradient, lambda x: x, **_filter_sampler_params(NUTS, sampler_params))
+        instance = NUTS(
+            log_target,
+            gradient,
+            lambda x: x,
+            value_and_gradient=value_and_gradient,
+            **_filter_sampler_params(NUTS, sampler_params),
+        )
     elif sampler == "metropolis":
         if not (is_continuous or is_discrete):
             raise RuntimeError("State space must be either continuous or discrete for Metropolis sampler.")
@@ -497,6 +503,7 @@ class SamplingBlock:
         # so a model that is broken everywhere still raises immediately.
         numerical_errors = (ValueError, RuntimeError, OverflowError, ZeroDivisionError)
         self._evaluated = False
+        self._compiled = None
 
         if self.sampler_type == "elliptical_slice":
             _validate_ess_block(model, self.param_names)
@@ -543,6 +550,7 @@ class SamplingBlock:
                     return torch.tensor(-float("inf"), dtype=theta_flat.dtype, device=theta_flat.device)
 
             gradient = None
+            value_and_gradient = None
             if self.is_continuous:
                 def _eval_grad():
                     if self._subsampler is not None and self.sampler_type in _SGMCMC_SAMPLERS:
@@ -564,12 +572,49 @@ class SamplingBlock:
                     grads = [grads_dict[name].reshape(-1) for name in self.param_names]
                     return torch.cat(grads, dim=0)
 
+                def value_and_gradient(theta_flat):
+                    if self._evaluated:
+                        if self._compiled is None:
+                            from .._compiled import CompiledEvaluator
+                            self._compiled = CompiledEvaluator(
+                                self.model,
+                                self.param_names,
+                                self._random_terms,
+                                self._observed_terms,
+                                nodes=self._grad_nodes,
+                                packed=True,
+                                slices=self.slices,
+                                batched=False,
+                            )
+                        res = self._compiled(theta_flat)
+                        if res is not None:
+                            return res
+                    self.unpack_and_set(theta_flat)
+                    if not self._evaluated:
+                        lp, grads_dict = self.model._value_and_grad_of_terms(
+                            self.param_names, self._random_terms, self._observed_terms, nodes=self._grad_nodes
+                        )
+                        self._evaluated = True
+                    else:
+                        try:
+                            lp, grads_dict = self.model._value_and_grad_of_terms(
+                                self.param_names, self._random_terms, self._observed_terms, nodes=self._grad_nodes
+                            )
+                        except numerical_errors:
+                            return (
+                                torch.tensor(-float("inf"), dtype=theta_flat.dtype, device=theta_flat.device),
+                                torch.full_like(theta_flat, float("nan")),
+                            )
+                    grads = [grads_dict[name].reshape(-1) for name in self.param_names]
+                    return lp, torch.cat(grads, dim=0)
+
             self.sampler = _select_sampler(
                 log_target=log_target,
                 state_space=state_space,
                 gradient=gradient,
                 sampler=self.sampler_type,
                 sampler_params=merged_params,
+                value_and_gradient=value_and_gradient,
             )
         self.sampler_type = _sampler_name(self.sampler)
         self._last_theta = None

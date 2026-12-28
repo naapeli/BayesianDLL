@@ -85,6 +85,26 @@ class Weibull(Distribution):
         u_k = torch.exp(k * (x_unconstrained - torch.log(lam)))
         return k * (1 - u_k)
 
+    def log_pdf_and_grad(self, x):
+        k, lam, log_u, u_k = self._parts(x)
+        lp = torch.log(k) - torch.log(lam) + (k - 1) * log_u - u_k
+        return lp, (k - 1 - k * u_k) / x
+
+    def log_pdf_and_param_grads(self, x):
+        k, lam, log_u, u_k = self._parts(x)
+        lp = torch.log(k) - torch.log(lam) + (k - 1) * log_u - u_k
+        grads = {
+            self.resolve_name("concentration", self.concentration): 1 / k + (1 - u_k) * log_u,
+            self.resolve_name("scale", self.scale): k * (u_k - 1) / lam,
+        }
+        return lp, grads
+
+    def _log_prob_and_grad_unconstrained(self, x_unconstrained):
+        k, lam = _as_float(self.concentration, self.scale)
+        log_u = x_unconstrained - torch.log(lam)
+        u_k = torch.exp(k * log_u)
+        return _bsum(torch.log(k) + k * log_u - u_k), k * (1 - u_k)
+
     def cdf(self, x):
         _, _, _, u_k = self._parts(x)
         return -torch.expm1(-u_k)
